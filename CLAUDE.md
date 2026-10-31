@@ -874,6 +874,17 @@ Le « double rendu » d'une page filtre les widgets par `layout`
   `onZoom` le remonte à `app.js`, qui le porte sur `box._zoom` pour le
   reposer après la MAJ « soft » de 60 s (comme le bouton de plage actif) —
   changer de plage l'annule.
+- **`viewport-fit=cover` obligatoire** (`index.html`, `admin.html`, 31/10/2026) :
+  sans lui, sur iPhone en paysage et en mode écran d'accueil, iOS encadre la page
+  de bandes noires de ~47 px, et les boutons de **toutes** les popups ne répondent
+  plus : le `click` arrive, mais sur le `<dialog>` et non sur le bouton. Ni Chrome
+  ni WebKit de bureau ne reproduisent la panne (Playwright non plus) ; seul un
+  iPhone réel fait foi. Contrepartie : les marges système sont à notre charge, via
+  `--safe-t/r/b/l` (`app.css`, `:root`, `env(safe-area-inset-*)`) sur `#banner`,
+  `#tabs`, `main`, `.toast` et les `top` collants. Tout nouvel élément collé à un
+  bord de l'écran doit les reprendre. Pour tester sous Chrome :
+  `Emulation.setSafeAreaInsetsOverride` par CDP (iPhone 14 : paysage 0/47/20/47,
+  portrait supposé 59/0/34/0 — seul le paysage a été relevé sur l'appareil).
 - **Niveau visuel de consigne** : tuile pilotable dont l'échelle affiche la
   barre → classe `.lvl` + variable `--lvl` (position min→max en %) : la tuile
   s'éclaircit depuis le bas (dégradé blanc ~10 % d'opacité). Rien pour les

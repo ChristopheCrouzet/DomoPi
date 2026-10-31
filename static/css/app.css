@@ -17,6 +17,16 @@
   --mono: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, monospace;
   --sans: system-ui, "Segoe UI", Roboto, sans-serif;
 }
+/* Marges système de l'iPhone (encoche, barre d'accueil) : le viewport est en
+   viewport-fit=cover, indispensable en mode écran d'accueil. Sans lui, en
+   paysage, iOS encadre la page de bandes noires et décale ce qu'il dessine de
+   l'endroit où il attend le toucher : les boutons des popups ne répondent plus. */
+:root {
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+}
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; }
 body {
@@ -35,7 +45,7 @@ button, input, select, textarea { font: inherit; }
 #banner {
   position: sticky; top: 0; z-index: 50;
   display: flex; align-items: center; gap: .6rem;
-  padding: .45rem .8rem;
+  padding: calc(.45rem + var(--safe-t)) calc(.8rem + var(--safe-r)) .45rem calc(.8rem + var(--safe-l));
   background: linear-gradient(180deg, #1d242e, #161c24);
   border-bottom: 2px solid var(--copper);
 }
@@ -60,8 +70,8 @@ button, input, select, textarea { font: inherit; }
   text-transform: uppercase; font-size: .8rem; }
 .show-sm { display: none; }   /* libellés courts affichés uniquement en mobile */
 /* sous-bandeau à onglets (page Paramètres) */
-#tabs { position: sticky; top: 46px; z-index: 40; display: flex; gap: .3rem;
-  padding: .35rem .8rem; background: var(--panel);
+#tabs { position: sticky; top: calc(46px + var(--safe-t)); z-index: 40; display: flex; gap: .3rem;
+  padding: .35rem calc(.8rem + var(--safe-r)) .35rem calc(.8rem + var(--safe-l)); background: var(--panel);
   border-bottom: 1px solid var(--line); overflow-x: auto; }
 #tabs .tab { background: transparent; color: var(--txt);
   border: 1px solid transparent; border-radius: 6px; padding: .3rem .7rem;
@@ -70,7 +80,8 @@ button, input, select, textarea { font: inherit; }
 #tabs .tab.active { border-color: var(--copper); color: var(--amber); }
 
 /* ---------------- structure ---------------- */
-main { padding: 1rem; max-width: 1100px; margin: 0 auto; }
+main { padding: 1rem calc(1rem + var(--safe-r)) calc(1rem + var(--safe-b)) calc(1rem + var(--safe-l));
+  max-width: 1100px; margin: 0 auto; }
 .page-bg { min-height: calc(100vh - 46px); background-size: cover; background-position: center; }
 h1 { font-size: 1.25rem; margin: .2rem 0 1rem; letter-spacing: .04em; }
 h2 { font-size: 1.02rem; color: var(--amber); margin: 1.4rem 0 .6rem;
@@ -249,8 +260,8 @@ tr:hover td { background: color-mix(in srgb, var(--panel-2) 60%, transparent); }
 /* tri + filtres par colonne (tableau des périphériques) ; les deux lignes
    d'en-tête restent visibles au défilement (sous le bandeau + les onglets,
    sticky : 46 px + ~38 px, avec léger recouvrement pour éviter tout jour) */
-#dev-head th { position: sticky; top: 84px; background: var(--bg); z-index: 6; }
-#dev-filters th { position: sticky; top: 113px; background: var(--bg); z-index: 5; }
+#dev-head th { position: sticky; top: calc(84px + var(--safe-t)); background: var(--bg); z-index: 6; }
+#dev-filters th { position: sticky; top: calc(113px + var(--safe-t)); background: var(--bg); z-index: 5; }
 #dev-head th[data-sort] { cursor: pointer; user-select: none; white-space: nowrap; }
 #dev-head th[data-sort]:hover { color: var(--txt); }
 #dev-head th .arrow { color: var(--amber); }
@@ -310,7 +321,7 @@ td .mono { font-family: var(--mono); }
   border-top: 3px solid var(--copper); }
 
 /* ---------------- divers ---------------- */
-.toast { position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%);
+.toast { position: fixed; bottom: calc(1rem + var(--safe-b)); left: 50%; transform: translateX(-50%);
   background: var(--panel-2); border: 1px solid var(--copper); color: var(--txt);
   padding: .5rem 1rem; border-radius: 8px; z-index: 100; }
 .icon-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px,1fr));
@@ -367,7 +378,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
   cursor: pointer; }
 .dlg-x:hover { color: var(--txt); border-color: var(--line); background: var(--panel-2); }
 @media (max-width: 700px) {
-  main { padding: .6rem; }
+  main { padding: .6rem calc(.6rem + var(--safe-r)) calc(.6rem + var(--safe-b)) calc(.6rem + var(--safe-l)); }
   /* 3 colonnes fixes : 4 colonnes (iPhone 14 en portrait) rendaient les
      tuiles trop serrées, et on garde bien 3 colonnes dès 320 px */
   .grid { grid-template-columns: repeat(3, 1fr); gap: .5rem; }
