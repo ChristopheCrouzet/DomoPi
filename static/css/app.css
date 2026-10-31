@@ -9,7 +9,6 @@
   --line: #2b3442;
   --amber: #e8a13c;
   --copper: #b06a2c;
-  --ok: #58c470;
   --warn: #e0b13f;
   --err: #e05b4f;
   --txt: #dfe6ee;
@@ -20,12 +19,17 @@
 /* Marges système de l'iPhone (encoche, barre d'accueil) : le viewport est en
    viewport-fit=cover, indispensable en mode écran d'accueil. Sans lui, en
    paysage, iOS encadre la page de bandes noires et décale ce qu'il dessine de
-   l'endroit où il attend le toucher : les boutons des popups ne répondent plus. */
+   l'endroit où il attend le toucher : les boutons des popups ne répondent plus.
+   Latéralement, les 2/3 de la marge suffisent : ajoutés au padding de main, ils
+   amènent juste au ras de l'encoche. Le bandeau n'en prend pas : en paysage,
+   l'encoche est à mi-hauteur de l'écran, pas en face de lui ; il ne s'écarte
+   que de 15 px, pour les angles arrondis de l'écran (min() : 15 px dès que la
+   marge système n'est pas nulle, donc rien en portrait ni sur ordinateur). */
 :root {
   --safe-t: env(safe-area-inset-top, 0px);
-  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-r: calc(env(safe-area-inset-right, 0px) * 2 / 3);
   --safe-b: env(safe-area-inset-bottom, 0px);
-  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-l: calc(env(safe-area-inset-left, 0px) * 2 / 3);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; }
@@ -45,7 +49,10 @@ button, input, select, textarea { font: inherit; }
 #banner {
   position: sticky; top: 0; z-index: 50;
   display: flex; align-items: center; gap: .6rem;
-  padding: calc(.45rem + var(--safe-t)) calc(.8rem + var(--safe-r)) .45rem calc(.8rem + var(--safe-l));
+  padding: calc(.45rem + var(--safe-t))
+           calc(.8rem + min(15px, env(safe-area-inset-right, 0px) * 100))
+           .45rem
+           calc(.8rem + min(15px, env(safe-area-inset-left, 0px) * 100));
   background: linear-gradient(180deg, #1d242e, #161c24);
   border-bottom: 2px solid var(--copper);
 }
@@ -53,11 +60,6 @@ button, input, select, textarea { font: inherit; }
   font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
   font-size: .95rem; color: var(--amber); white-space: nowrap;
 }
-#banner .led {
-  width: 9px; height: 9px; border-radius: 50%;
-  background: var(--ok); box-shadow: 0 0 6px var(--ok);
-}
-#banner .led.err { background: var(--err); box-shadow: 0 0 6px var(--err); }
 #banner nav { display: flex; gap: .25rem; flex: 1; overflow-x: auto; }
 #banner nav a, #banner .bbtn {
   color: var(--txt); background: transparent; border: 1px solid transparent;
@@ -65,10 +67,11 @@ button, input, select, textarea { font: inherit; }
 }
 #banner nav a:hover, #banner .bbtn:hover { border-color: var(--line); background: var(--panel-2); }
 #banner nav a.active { border-color: var(--copper); color: var(--amber); }
-#banner .who { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+/* Boutons calés à droite, même quand le menu des pages passe sur sa propre
+   ligne en portrait (en paysage, c'est lui qui occupe déjà l'espace libre). */
+#btn-journal { margin-left: auto; }
 #banner .brand-sub { color: var(--muted); letter-spacing: .08em; white-space: nowrap;
   text-transform: uppercase; font-size: .8rem; }
-.show-sm { display: none; }   /* libellés courts affichés uniquement en mobile */
 /* sous-bandeau à onglets (page Paramètres) */
 #tabs { position: sticky; top: calc(46px + var(--safe-t)); z-index: 40; display: flex; gap: .3rem;
   padding: .35rem calc(.8rem + var(--safe-r)) .35rem calc(.8rem + var(--safe-l)); background: var(--panel);
@@ -383,12 +386,10 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
      tuiles trop serrées, et on garde bien 3 colonnes dès 320 px */
   .grid { grid-template-columns: repeat(3, 1fr); gap: .5rem; }
   .card .value { font-size: 1.05rem; }
-  #banner .who { display: none; }
   #banner { flex-wrap: wrap; row-gap: .2rem; }
   #banner .brand-sub { display: none; }
   #banner .bbtn, #banner nav a { padding: .3rem .45rem; font-size: .88rem; }
   .hide-sm { display: none; }
-  .show-sm { display: inline; }
   /* pages racines du visualiseur : véritable second bandeau en portrait.
      Spécificité #banner #root-nav requise pour battre "#banner nav{flex:1}". */
   #banner #root-nav { order: 10; flex: 0 0 100%;
@@ -400,6 +401,8 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
      tenir sur 2 lignes maxi face au titre. */
   .chart-head button { padding: .12rem .42rem; font-size: .7rem; }
 }
+/* 320 px : sans ce resserrement, « Logout » passe seul à la ligne. */
+@media (max-width: 340px) { #banner { gap: .25rem; } }
 @media (prefers-reduced-motion: no-preference) {
   .card { transition: border-color .15s, transform .15s; }
 }

@@ -37,7 +37,6 @@
     try { me = await api("/api/me"); } catch { me = null; }
     if (!me || !me.username) return showLogin();
     $("#login-view").hidden = true; $("#banner").hidden = false; $("#main").hidden = false;
-    $("#who").textContent = me.username + (me.role === "admin" ? " (admin)" : "");
     $("#btn-admin").hidden = me.role !== "admin";
     await loadAll();
     const hash = location.hash.slice(1);

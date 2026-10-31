@@ -880,9 +880,13 @@ Le « double rendu » d'une page filtre les widgets par `layout`
   plus : le `click` arrive, mais sur le `<dialog>` et non sur le bouton. Ni Chrome
   ni WebKit de bureau ne reproduisent la panne (Playwright non plus) ; seul un
   iPhone réel fait foi. Contrepartie : les marges système sont à notre charge, via
-  `--safe-t/r/b/l` (`app.css`, `:root`, `env(safe-area-inset-*)`) sur `#banner`,
-  `#tabs`, `main`, `.toast` et les `top` collants. Tout nouvel élément collé à un
-  bord de l'écran doit les reprendre. Pour tester sous Chrome :
+  `--safe-t/r/b/l` (`app.css`, `:root`, `env(safe-area-inset-*)`) sur `#tabs`,
+  `main`, `.toast`, les `top` collants et le haut de `#banner`. Latéralement,
+  `--safe-r/l` ne valent que les 2/3 de la marge (31 px + 16 px de `main` = ras
+  de l'encoche) et `#banner` n'en prend pas : l'encoche n'est pas en face de lui
+  ; il s'écarte seulement de 15 px pour les angles arrondis, dès que la marge
+  système n'est pas nulle (choix de l'utilisateur). Tout nouvel élément collé à un bord de l'écran doit
+  les reprendre. Pour tester sous Chrome :
   `Emulation.setSafeAreaInsetsOverride` par CDP (iPhone 14 : paysage 0/47/20/47,
   portrait supposé 59/0/34/0 — seul le paysage a été relevé sur l'appareil).
 - **Niveau visuel de consigne** : tuile pilotable dont l'échelle affiche la

@@ -1707,7 +1707,6 @@
     if (!meR.ok) return location.href = "/";
     const me = await meR.json();
     if (me.role !== "admin") return location.href = "/";
-    $("#who").textContent = me.username + " (admin)";
     await Promise.all([loadSettings(), loadGalleries()]);
     await loadScales();          // avant les périphériques (noms d'échelles, filtre)
     restoreFilters();            // avant le premier rendu du tableau
