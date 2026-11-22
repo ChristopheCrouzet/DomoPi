@@ -84,6 +84,40 @@ Tout se fait dans **Paramètres** (bandeau supérieur, compte admin).
 4. Laissez tourner quelques instants (le temps que le WES publie), puis
    **Découvrir les périphériques**.
 
+### Zigbee (ampoules Hue, IKEA, sondes, prises, volets…)
+
+Il faut un **dongle Zigbee USB** branché sur le Pi (testé : SONOFF ZBDongle-E ;
+ZBDongle-P et ConBee sont reconnus aussi). Le Zigbee est géré par
+[Zigbee2MQTT](https://www.zigbee2mqtt.io), un service à part que DomoPi
+installe et pilote :
+
+1. En SSH sur le Pi : `sudo domopi-zigbee`. Le script détecte le dongle,
+   installe Node.js et Zigbee2MQTT (plusieurs minutes), lui crée un compte sur
+   le broker MQTT local et ajoute le contrôleur **Zigbee** dans DomoPi. Il est
+   relançable : il met alors Zigbee2MQTT à jour sans toucher au réseau.
+2. Dans DomoPi : *Paramètres → Contrôleurs → Zigbee → **Réseau Zigbee***.
+   Cliquez **Autoriser l'appairage** (4 minutes), puis mettez l'appareil en
+   mode appairage (ampoule : réinitialisation d'usine ; sonde, télécommande :
+   appui long sur son bouton). Son arrivée s'affiche dans la fenêtre.
+3. **Renommez** l'appareil (« Lampe salon ») *avant* de fermer : ses
+   périphériques DomoPi sont créés sous ce nom. **Fermer et importer** les
+   ajoute à l'onglet *Périphériques*, où vous cochez « surveillé » /
+   « pilotable » comme pour les autres.
+
+Ce qu'une ampoule devient : un périphérique principal (marche/arrêt et
+intensité 0-100 %), plus « … - Blanc » (température de couleur en kelvins) et
+« … - Teinte » (couleur, 0-360°) si elle les gère. Prises, volets (position),
+sondes (température, humidité, batterie…), capteurs d'ouverture, de présence
+ou de fuite et télécommandes (dernière action) sont repris ; les thermostats
+et les réglages internes des appareils ne le sont pas.
+
+> **Si Zigbee2MQTT ne démarre pas** : le script affiche son journal. Cause la
+> plus fréquente avec un ZBDongle-E neuf : un **firmware trop ancien** (il faut
+> EmberZNet ≥ 7.4). Mettez-le à jour depuis un PC avec le flasheur web
+> https://dongle.sonoff.tech/ (Chrome ou Edge, firmware « Zigbee NCP »), puis
+> relancez `sudo domopi-zigbee`. Branchez de préférence le dongle au bout
+> d'une rallonge USB : les ports USB 3 brouillent le 2,4 GHz.
+
 ---
 
 ## Utilisation

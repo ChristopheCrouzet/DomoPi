@@ -53,6 +53,9 @@ cp "$SRC_DIR/requirements.txt" "$APP_DIR/"
 # Bascule vers un certificat Let's Encrypt, à lancer plus tard en SSH :
 #   sudo domopi-https mondomaine.exemple.fr
 install -m 755 "$SRC_DIR/tools/setup-https.sh" /usr/local/sbin/domopi-https
+# Zigbee (dongle USB + Zigbee2MQTT), à lancer plus tard si un dongle est branché :
+#   sudo domopi-zigbee
+install -m 755 "$SRC_DIR/tools/setup-zigbee.sh" /usr/local/sbin/domopi-zigbee
 
 msg "Environnement Python (venv)…"
 [ -d "$APP_DIR/venv" ] || python3 -m venv "$APP_DIR/venv"
@@ -186,6 +189,7 @@ if systemctl is-active --quiet domopi; then
     echo "                   ajouter votre box eedomus et votre WES)."
     echo "  Broker MQTT    : ${HOSTIP}:1883 (à renseigner dans le WES, FW >= 0.9b05)"
     echo "  Journal app    : bouton « Journal » dans le bandeau."
+    echo "  Zigbee         : dongle USB branché, lancez « sudo domopi-zigbee »."
     echo "  Services       : systemctl status domopi nginx mosquitto"
     echo
     echo "  Exposition Internet : redirigez UNIQUEMENT le port 443 vers ce Pi."

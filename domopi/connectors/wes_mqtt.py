@@ -40,6 +40,7 @@ class WesMqttConnector(Connector):
         self._times: dict[str, float] = {}       # state_topic -> epoch de réception
         self._counts: dict[str, int] = {}        # state_topic -> messages reçus
         self._subscribed: set[str] = set()       # topics d'état abonnés
+        self._by_topic: dict[str, list[str]] = {}  # topic d'annonce -> external_id
 
     @property
     def broker_connected(self) -> bool:
@@ -70,6 +71,14 @@ class WesMqttConnector(Connector):
             self._connected = True
             self._connected_at = time.time()
             cl.subscribe([(f"{prefix}/+/+/config", 0), (f"{prefix}/+/+/+/config", 0)])
+            # Une reconnexion repart d'une session vierge : les abonnements
+            # aux topics d'état sont à refaire (sinon plus aucune valeur
+            # après une coupure du broker).
+            with self._lock:
+                topics = list(self._subscribed)
+            for t in topics:
+                cl.subscribe(t)
+            self._on_connected(cl)
             journal.info(self.name, "connecté au broker MQTT")
 
         def on_disconnect(*a):
@@ -116,10 +125,66 @@ class WesMqttConnector(Connector):
         except Exception as exc:
             journal.error(self.name, f"message MQTT invalide {msg.topic} : {exc}")
 
+    # ------------------------------------------- points d'extension
+    def _on_connected(self, client):
+        """Abonnements supplémentaires d'une sous-classe, à chaque connexion."""
+
+    @staticmethod
+    def _origin(cfg: dict) -> str:
+        """Nom du logiciel qui publie l'annonce (clé HA `origin`/`o`)."""
+        o = cfg.get("origin") or cfg.get("o") or {}
+        return str(o.get("name") or "") if isinstance(o, dict) else ""
+
+    def _accept(self, cfg: dict, component: str) -> bool:
+        """Cette annonce concerne-t-elle ce connecteur ?
+
+        Les annonces de Zigbee2MQTT appartiennent au connecteur `zigbee2mqtt`
+        (zigbee.py), qui sait lire leurs charges utiles JSON : les prendre
+        aussi ici créerait chaque périphérique en double quand les deux
+        connecteurs partagent le même broker.
+        """
+        return self._origin(cfg) != "Zigbee2MQTT"
+
     def _handle_config(self, msg):
-        cfg = json.loads(self._decode(msg.payload))
+        raw = self._decode(msg.payload)
+        if not raw.strip():
+            # Annonce effacée (charge utile vide) : l'appareil a été retiré
+            # côté contrôleur — il ne doit plus ressortir à la découverte.
+            with self._lock:
+                for uid in self._by_topic.pop(msg.topic, []):
+                    self._discovered.pop(uid, None)
+            return
+        cfg = json.loads(raw)
+        if not isinstance(cfg, dict):
+            return
         parts = msg.topic.split("/")
         component = parts[1]                 # sensor, binary_sensor, switch...
+        if not self._accept(cfg, component):
+            return
+        descs = self._describe(cfg, parts)
+        with self._lock:
+            self._by_topic[msg.topic] = [d["external_id"] for d in descs]
+        for desc in descs:
+            self._register(desc)
+
+    def _register(self, desc: dict):
+        uid, meta = desc["external_id"], desc["meta"]
+        with self._lock:
+            new = uid not in self._discovered
+            self._discovered[uid] = desc
+        if self._client:
+            for t in (meta.get("state_topic"), meta.get("position_topic")):
+                if t:
+                    self._client.subscribe(t)
+                    with self._lock:
+                        self._subscribed.add(t)
+        if new:
+            journal.info(self.name, f"découvert : {desc['name']} "
+                                    f"({meta.get('component', '?')})")
+
+    def _describe(self, cfg: dict, parts: list[str]) -> list[dict]:
+        """Périphérique(s) DomoPi décrits par une annonce HA Discovery."""
+        component = parts[1]
         g = lambda *keys, default="": next(  # noqa: E731 — lecture d'une clé HA
             (cfg[k] for k in keys if cfg.get(k) not in (None, "")), default)
         uid = g("unique_id", "uniq_id") or "/".join(parts[1:-1])
@@ -160,17 +225,7 @@ class WesMqttConnector(Connector):
                 "state_off": g("state_off", "stat_off"),
             },
         }
-        with self._lock:
-            new = uid not in self._discovered
-            self._discovered[uid] = desc
-        if self._client:
-            for t in (state_topic, position_topic):
-                if t:
-                    self._client.subscribe(t)
-                    with self._lock:
-                        self._subscribed.add(t)
-        if new:
-            journal.info(self.name, f"découvert : {desc['name']} ({component})")
+        return [desc]
 
     # -------------------------------------------------------- interface
     def discover(self) -> list[dict]:
@@ -232,22 +287,29 @@ class WesMqttConnector(Connector):
                                          "depuis la connexion au broker (l'appareil "
                                          "publie-t-il cet état, et en retained ?)")
                 continue
-            tpl = meta.get("value_template", "")
-            v = self._extract(payload, tpl)
+            v = self._value_of(meta, payload)
             if v is None:
-                journal.debug(self.name, f"'{d['name']}' : « {tpl} » ne trouve rien "
-                                         f"dans la charge utile de « {topic} »")
+                journal.debug(self.name, f"'{d['name']}' : "
+                                         f"« {meta.get('value_template', '')} » ne "
+                                         f"trouve rien dans la charge utile de « {topic} »")
                 continue
-            # state_on/state_off : ramène l'état à on/off quand l'appareil
-            # publie autre chose que sa charge utile de commande.
-            son = meta.get("state_on") or ""
-            soff = meta.get("state_off") or ""
-            if son and str(v) == str(son):
-                v = "on"
-            elif soff and str(v) == str(soff):
-                v = "off"
             values[d["external_id"]] = v
         return values
+
+    def _value_of(self, meta: dict, payload: str):
+        """Valeur DomoPi tirée de la charge utile d'état (None = introuvable)."""
+        v = self._extract(payload, meta.get("value_template", ""))
+        if v is None:
+            return None
+        # state_on/state_off : ramène l'état à on/off quand l'appareil
+        # publie autre chose que sa charge utile de commande.
+        son = meta.get("state_on") or ""
+        soff = meta.get("state_off") or ""
+        if son and str(v) == str(son):
+            v = "on"
+        elif soff and str(v) == str(soff):
+            v = "off"
+        return v
 
     def _live_meta(self, device: dict) -> dict:
         """Meta de la dernière annonce reçue, complétée par celle en base.
@@ -324,7 +386,7 @@ class WesMqttConnector(Connector):
             ("Template", meta.get("value_template") or "(aucun : charge utile brute)"),
             ("Valeur extraite",
              "—" if payload is None else
-             repr(self._extract(payload, meta.get("value_template", "")))),
+             repr(self._value_of(meta, payload))),
             ("Topic de commande", meta.get("command_topic") or "aucun"),
             ("Charges utiles on / off",
              f"{meta.get('payload_on', 'ON')} / {meta.get('payload_off', 'OFF')}"),
@@ -349,8 +411,7 @@ class WesMqttConnector(Connector):
                          "l'appareil ne publie probablement son état qu'au "
                          "changement, sans le marquer « retained ». Agissez sur "
                          "la sortie pour voir si un message arrive.")
-        elif payload is not None and self._extract(
-                payload, meta.get("value_template", "")) is None:
+        elif payload is not None and self._value_of(meta, payload) is None:
             notes.append("Le template ne trouve rien dans la charge utile reçue : "
                          "la valeur reste inchangée côté DomoPi.")
         return {"title": "Diagnostic MQTT", "rows": rows, "notes": notes}

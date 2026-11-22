@@ -41,6 +41,7 @@ domopi setup/
 │       ├── base.py          classe abstraite Connector
 │       ├── eedomus.py       API locale eedomus (httpx)
 │       ├── wes_mqtt.py      client MQTT HA-Discovery (paho-mqtt)
+│       ├── zigbee.py        Zigbee via Zigbee2MQTT (sous-classe de wes_mqtt)
 │       ├── virtual.py       connecteur interne des capteurs virtuels (formules)
 │       └── __init__.py      REGISTRY {type: classe}
 ├── static/                  frontend
@@ -58,6 +59,7 @@ domopi setup/
 │   ├── make_notice.py       générateur de NOTICE-DomoPi.odt (ODT écrit à la main)
 │   │                        — n'écrase jamais la notice existante (--force)
 │   ├── setup-https.sh       bascule Let's Encrypt, posé en /usr/local/sbin/domopi-https
+│   ├── setup-zigbee.sh      installe Zigbee2MQTT, posé en /usr/local/sbin/domopi-zigbee
 │   ├── deploy.ps1           déploiement dev vers le Pi de test (voir plus bas)
 │   └── deploy-remote.sh     partie exécutée sur le Pi par deploy.ps1
 ├── deploy/                  domopi.service, nginx-domopi.conf, proxy-params,
@@ -153,7 +155,7 @@ Ce circuit est réservé au développement ; l'installation propre reste
 
 ## Tests
 
-Il n'y a pas encore de suite pytest. En attendant, cinq harnais **exécutés et
+Il n'y a pas encore de suite pytest. En attendant, six harnais **exécutés et
 vérifiés** tiennent ce rôle ; ils vivent dans le skill `/run-domopi`
 (`M:\Domotique\Domopi\.claude\skills\run-domopi\`, hors dépôt comme tout
 l'outillage Claude — cf. le `CLAUDE.md` racine) :
@@ -165,6 +167,7 @@ l'outillage Claude — cf. le `CLAUDE.md` racine) :
 | `backup_example.py` | cœur métier | `backup.py` **sans serveur** : archive et manifeste, rétention, planification (écrêtage des mois, rattrapage), restauration des icônes, fusion d'historique (appariement, non-écrasement), écrasement complet avec et sans conservation de l'historique, garde-fous (traversée de chemin, archive étrangère, réglages invalides) — 50 contrôles |
 | `backup_ftp_example.py` | export FTP | `ftp_upload`/`ftp_test` contre un **serveur FTP minimal en stdlib** (PASV et mode actif, anonyme, création du dossier distant, **serveur qui acquiesce au CWD sans changer de dossier**, canal de données coupé, transfert tronqué, dépôt vide de 0 octet, et **FTPS réel** sur certificat auto-signé : serveur exigeant la reprise de session TLS (avec contrôle négatif prouvant que le `ftplib` nu se fait bien refuser) et clôture TLS impolie — les deux pannes Freebox) — 44 contrôles |
 | `backup_api_example.py` | API + rôles | parcours HTTP complet sur le serveur de dév : réglages et leurs 400, sauvegarde et suivi du job, téléchargement, import (dont le refus sans session **avant** lecture du corps), restaurations, 409 de concurrence, suppression, refus 403 pour un lecteur — 49 contrôles, ré-entrant |
+| `zigbee_example.py` | connecteur Zigbee | `connectors/zigbee.py` **sans broker ni dongle** : un faux client MQTT rejoue ce que publie Zigbee2MQTT (annonces, états JSON, topics `bridge/…`) et capture les commandes — filtrage et nommage, lecture/pilotage par type d'appareil, appairage/renommage/retrait, non-régression WES, puis import et routes HTTP — 66 contrôles |
 
 ```powershell
 $py  = "M:\Domotique\Domopi\domopi setup\venv\Scripts\python.exe"
@@ -178,6 +181,7 @@ $drv = "M:\Domotique\Domopi\.claude\skills\run-domopi\driver.py"
 & $py "$sk\backup_example.py"     # sauvegarde/restauration, sans serveur
 & $py "$sk\backup_ftp_example.py" # export FTP contre un serveur FTP jetable
 & $py "$sk\backup_api_example.py" # API sauvegarde/restauration (serveur requis)
+& $py "$sk\zigbee_example.py"     # connecteur Zigbee, sans broker ni dongle
 ```
 
 (`$sk` = `M:\Domotique\Domopi\.claude\skills\run-domopi`.)
@@ -796,6 +800,68 @@ config dans `static/js/admin.js:CONN_FIELDS` / `CONN_DEFAULTS`.
     changement) ; le **template ne trouve rien** dans la charge utile. Le
     connecteur horodate chaque message reçu (`_times`, `_counts`) pour cela.
 
+- **zigbee2mqtt** (`zigbee.py`, 12/11/2026) : le Zigbee passe par
+  **Zigbee2MQTT**, service Node.js à part installé par `sudo domopi-zigbee`
+  (`tools/setup-zigbee.sh` : NodeSource 24, clone dans `/opt/zigbee2mqtt`,
+  données dans `/var/lib/zigbee2mqtt`, compte MQTT `zigbee2mqtt`, création du
+  connecteur en base **sous l'utilisateur `domopi`** — en root, SQLite poserait
+  les `-wal`/`-shm` au nom de root). Une pile Zigbee embarquée en Python
+  (zigpy) a été écartée : il aurait fallu réécrire la connaissance des
+  appareils. Dongle du Pi de test : SONOFF ZBDongle-E, pilote `ember`
+  (firmware EmberZNet ≥ 7.4 exigé, jamais de `rtscts`).
+
+  Le connecteur **hérite de `WesMqttConnector`** via quatre points d'extension
+  ajoutés pour lui : `_accept(cfg, component)`, `_describe(cfg, parts)` (une
+  annonce → *liste* de périphériques), `_value_of(meta, payload)` et
+  `_on_connected(client)`. À savoir :
+
+  - **Partage des annonces par `origin.name`** : `"Zigbee2MQTT"` → connecteur
+    zigbee, tout le reste → `wes_mqtt`. Les deux écoutent le même préfixe
+    `homeassistant` sur le même broker ; sans ce tri, chaque appareil sortait
+    en double.
+  - **Filtre** : composants `sensor`/`binary_sensor`/`switch`/`light`/`cover`/
+    `event` seulement ; `entity_category: config`, `enabled_by_default: false`
+    et la passerelle elle-même (`zigbee2mqtt_bridge_…`) sont écartés — sinon
+    une ampoule Hue amène une dizaine de lignes de paramétrage.
+  - **Nom** = « appareil - grandeur » : Zigbee2MQTT publie `name: null` pour
+    l'entité principale et retire le nom quand `device_class` est posé. La
+    grandeur vient du dernier segment du topic d'annonce, traduite par
+    `LABELS`. Le nom n'étant jamais écrasé à la re-découverte, il faut
+    **renommer l'appareil avant l'import** (la fenêtre le dit).
+  - **Ampoules en `schema: json`** : pas de `value_template`, état et commande
+    en JSON. Valeur = 0 si éteinte, sinon intensité ramenée à 1-100 (jamais 0
+    allumée). Périphériques dérivés `<uid>#color_temp` (kelvins ; Zigbee compte
+    en mireds = 10⁶/K, échelle « Zigbee - Blanc min-max K ») et `<uid>#hue`
+    (0-360°, lue depuis `color.hue` ou convertie depuis `color.x/y`), avec
+    leur échelle livrée par la clé `scale` de `discover()`.
+  - **Capteurs binaires** : `payload_on`/`payload_off` sont des booléens JSON
+    et servent aussi d'état — `contact` est inversé (`payload_on: false`).
+    Comparaison insensible à la casse (`_same`).
+  - **Prises** : `ON`/`OFF` brut sur `…/set` (accepté par Zigbee2MQTT pour les
+    seuls mots d'état) ; **volets** : `{"position": n}`, un nombre brut y
+    serait rejeté.
+  - **Réseau** : topics `zigbee2mqtt/bridge/{state,info,devices,event,
+    response/#}` → `network_status()`, `permit_join()` (plafond 254 s),
+    `rename_device()`, `remove_device()`, exposés par `GET /api/connectors/
+    {id}/zigbee` et `POST …/zigbee/{permit|rename|remove}` (admin). Les
+    réponses de Zigbee2MQTT sont **asynchrones** : elles arrivent dans le fil
+    d'événements, que la fenêtre « Réseau Zigbee » (`admin.js:openZigbee`)
+    relit toutes les 2 s ; à la fermeture elle referme l'appairage et lance la
+    découverte.
+  - **Annonce effacée** (charge utile vide, appareil retiré) → sortie de
+    `_discovered` (`_by_topic`, dans `wes_mqtt.py`). Les lignes `devices`
+    restent en base avec leur historique : il n'existe pas de suppression de
+    périphérique hors capteurs virtuels.
+  - `device_options.retain: true` dans la configuration de Zigbee2MQTT : sans
+    lui les états ne sont publiés qu'au changement, et un redémarrage de
+    DomoPi laisse les ampoules « sans réponse ».
+  - **Non vérifié sur matériel au 12/11/2026** : `setup-zigbee.sh` n'a pu être
+    exécuté (root requis), et aucun appareil n'était appairé — le format des
+    annonces vient du code source de Zigbee2MQTT 2.14, pas d'une capture. Au
+    premier appareil réel, capturer le broker (`mosquitto_sub … -t '#' -v`)
+    et confronter. Non repris : `climate` (têtes thermostatiques), `number`/
+    `select`, la saturation des couleurs (fixée à 100 %).
+
 ## API (main.py)
 
 Toutes les routes sont sous `/api`. Auth par dépendance :
@@ -953,5 +1019,8 @@ Le « double rendu » d'une page filtre les widgets par `layout`
     crochet doit exister dans ce cas aussi.
 - Le renouvellement exige que le **port 80 reste redirigé** vers le Pi (HTTP-01 ;
   DNS-01 est hors de portée sur un domaine fourni par le FAI).
-- Connecteurs supplémentaires (Zigbee2MQTT réutiliserait le client HA-Discovery).
+- ~~Zigbee~~ — fait le 12/11/2026 (connecteur `zigbee2mqtt`, cf. Connecteurs).
+  Restent : thermostats Zigbee (`climate`), suppression d'un périphérique
+  retiré du réseau, déclenchement d'actions par une télécommande (DomoPi n'a
+  pas de moteur de scénarios : l'action n'est aujourd'hui qu'affichée).
 - Export CSV des séries, seuils/alertes sur mesures.

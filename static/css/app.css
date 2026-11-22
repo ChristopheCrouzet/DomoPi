@@ -373,6 +373,25 @@ dialog { background: var(--panel); color: var(--txt); border: 1px solid var(--li
 .wes-help tr.crucial th, .wes-help tr.crucial td { color: var(--amber); }
 .wes-help .dot { display: inline-block; width: .8rem; height: .8rem;
   border-radius: 50%; vertical-align: -.08rem; }
+/* Fenêtre « Réseau Zigbee » : fil d'événements de l'appairage + appareils */
+.zg-events { margin: .5rem 0 0; font-size: .82rem; max-height: 9.5rem; overflow-y: auto; }
+.zg-ev { border-left: 2px solid var(--line); padding: .1rem 0 .1rem .5rem; margin: .15rem 0; }
+.zg-ev.ok { border-color: #5cb85c; }
+.zg-ev.warn { border-color: var(--warn); color: var(--warn); }
+.zg-ev.error { border-color: var(--err); color: var(--err); }
+.zg-table td { padding: .35rem .5rem .35rem 0; vertical-align: top;
+  border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.zg-table .zg-st { white-space: nowrap; font-size: .82rem; }
+.zg-table .zg-act { white-space: nowrap; text-align: right; padding-right: 0; }
+/* Mobile : le nom prend toute la largeur, état et boutons passent dessous —
+   en tableau, les deux colonnes « nowrap » écrasaient le nom lettre à lettre. */
+@media (max-width: 700px) {
+  .zg-table tr { display: flex; flex-wrap: wrap; align-items: center;
+    border-bottom: 1px solid var(--line); padding: .3rem 0; }
+  .zg-table td { border: 0; padding: .1rem 0; }
+  .zg-table td:first-child { flex: 1 1 100%; }
+  .zg-table .zg-st { flex: 1; }
+}
 dialog::backdrop { background: rgba(0,0,0,.6); }
 /* bouton de fermeture [X] en haut à droite des dialogues */
 .dlg-x { position: absolute; top: .45rem; right: .55rem; z-index: 1;

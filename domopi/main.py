@@ -22,7 +22,7 @@ from .connectors import REGISTRY
 # les archive) et réutilisés ici (uploads, montage /static).
 from .backup import STATIC_DIR, ICONS_DIR, BACKGROUNDS_DIR
 
-app = FastAPI(title="DomoPi", docs_url=None, redoc_url=None)
+app = FastAPI(title="DomoPi", docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.middleware("http")
@@ -345,7 +345,52 @@ async def discover(cid: int, request: Request):
         resp["broker_connected"] = bc
         resp["connected_s"] = getattr(inst, "connected_s", 0)
         resp["server_ip"] = _lan_ip()
+    # Zigbee : la découverte ne trouve rien si Zigbee2MQTT ne tourne pas —
+    # l'admin doit pouvoir le dire au lieu d'incriminer le broker.
+    if hasattr(inst, "network_status"):
+        resp["bridge"] = inst.network_status()["bridge"]
     return resp
+
+
+# ---------------------------------------------------------------- Zigbee
+def _zigbee(cid: int):
+    """Instance du connecteur Zigbee `cid` (404 si ce n'en est pas un)."""
+    inst = poller.get_instance(cid)
+    if inst is None or not hasattr(inst, "network_status"):
+        raise HTTPException(404, "Connecteur Zigbee inconnu ou désactivé")
+    return inst
+
+
+@app.get("/api/connectors/{cid}/zigbee")
+async def zigbee_status(cid: int, request: Request):
+    """État du réseau Zigbee : passerelle, appairage en cours, appareils,
+    fil d'événements (fenêtre « Réseau Zigbee », interrogée en boucle)."""
+    auth.require_admin(request)
+    return _zigbee(cid).network_status()
+
+
+@app.post("/api/connectors/{cid}/zigbee/{action}")
+async def zigbee_action(cid: int, action: str, request: Request):
+    """Ordres au réseau : `permit` {seconds} (0 = refermer l'appairage),
+    `rename` {ieee, name}, `remove` {ieee, force}. La réponse de Zigbee2MQTT
+    est asynchrone : elle arrive dans le fil d'événements de l'état."""
+    auth.require_admin(request)
+    inst = _zigbee(cid)
+    b = await request.json()
+    try:
+        if action == "permit":
+            ok = inst.permit_join(int(b.get("seconds", 240)))
+        elif action == "rename":
+            ok = inst.rename_device(str(b.get("ieee", "")), str(b.get("name", "")))
+        elif action == "remove":
+            ok = inst.remove_device(str(b.get("ieee", "")), bool(b.get("force")))
+        else:
+            raise HTTPException(404, "Action inconnue")
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Paramètres invalides")
+    if not ok:
+        raise HTTPException(502, inst.last_error or "Échec de la commande")
+    return {"ok": True}
 
 
 # ================================================================ échelles
