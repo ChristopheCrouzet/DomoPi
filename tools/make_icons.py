@@ -95,22 +95,33 @@ w("prise",
   + c(29.6, 26.6, 2.2, A, 1.8, A, ".9"))
 
 # ---------------------------------------------------------------- véhicule
-w("vehicule_electrique",
-  p("M5 38.9 h38", G, 1.5)                                     # sol
-  # carrosserie symétrique autour de x=24, habitacle allongé (x 13.7 -> 34.3)
-  + p("M6 34.3 v-5.4 c0-2 1.3-3.2 3.4-3.6 l4.3-.9 3.3-6.7 c.9-1.8 2.4-2.7 4.4-2.7"
-      " h5.2 c2 0 3.5.9 4.4 2.7 l3.3 6.7 4.3.9 c2.1.4 3.4 1.6 3.4 3.6 v5.4", W)
-  + p("M6 34.3 h4.2 M18.8 34.3 h10.4 M37.8 34.3 h4.2", W, 2.2)
-  # vitres longues, séparées au montant central x=24
-  + p("M16.2 24.4 l2.9-5.8 c.5-1 1.3-1.5 2.4-1.5 h1.3 v7.3 z "
-      "M25.2 24.4 v-7.3 h1.3 c1.1 0 1.9.5 2.4 1.5 l2.9 5.8 z", G, 1.5)
-  # roues centrées symétriquement : 24 ± 9.5
-  + c(14.5, 34.3, 4.2, W, 2.2) + c(33.5, 34.3, 4.2, W, 2.2)
-  + c(14.5, 34.3, 1.3, G, 1.4, G) + c(33.5, 34.3, 1.3, G, 1.4, G)
-  # phare avant + feu arrière
-  + p("M40.4 29 h1.8", A, 2.2) + p("M5.8 29 h1.8", G, 2.2)
-  # éclair de charge sur la carrosserie, centré sur x=24, sous les vitres
-  + p("M25.1 25.9 l-2.7 3.7 h3.2 l-2.7 3.7", A, 1.9))
+def vehicule(structure, accent):
+    return (p("M5 38.9 h38", G, 1.5)                             # sol
+      # carrosserie symétrique autour de x=24, habitacle allongé (x 13.7 -> 34.3)
+      + p("M6 34.3 v-5.4 c0-2 1.3-3.2 3.4-3.6 l4.3-.9 3.3-6.7 c.9-1.8 2.4-2.7 4.4-2.7"
+          " h5.2 c2 0 3.5.9 4.4 2.7 l3.3 6.7 4.3.9 c2.1.4 3.4 1.6 3.4 3.6 v5.4", structure)
+      + p("M6 34.3 h4.2 M18.8 34.3 h10.4 M37.8 34.3 h4.2", structure, 2.2)
+      # vitres longues, séparées au montant central x=24
+      + p("M16.2 24.4 l2.9-5.8 c.5-1 1.3-1.5 2.4-1.5 h1.3 v7.3 z "
+          "M25.2 24.4 v-7.3 h1.3 c1.1 0 1.9.5 2.4 1.5 l2.9 5.8 z", G, 1.5)
+      # roues centrées symétriquement : 24 ± 9.5
+      + c(14.5, 34.3, 4.2, structure, 2.2) + c(33.5, 34.3, 4.2, structure, 2.2)
+      + c(14.5, 34.3, 1.3, G, 1.4, G) + c(33.5, 34.3, 1.3, G, 1.4, G)
+      # phare avant + feu arrière
+      + p("M40.4 29 h1.8", accent, 2.2) + p("M5.8 29 h1.8", G, 2.2)
+      # éclair de charge sur la carrosserie, centré sur x=24, sous les vitres
+      + p("M25.1 25.9 l-2.7 3.7 h3.2 l-2.7 3.7", accent, 1.9))
+
+
+w("vehicule_electrique", vehicule(W, A))                         # état ON
+# OFF, sur le modèle de radiateur_off : véhicule grisé (sans phare ni éclair
+# ambre) abaissé de 4.5 pour dégager le haut, où se pose « OFF » en ambre —
+# mêmes largeurs de lettres que radiateur_off, hauteur ramenée de 15.3 à 12.
+w("vehicule_electrique_off",
+  '<g transform="translate(0 4.5)">' + vehicule(G, G) + '</g>'
+  + r_(6.15, 3.05, 11.05, 12, 5.53, A, 2.4)                      # O
+  + p("M20.6 3.05 V15.05 M20.6 3.05 H29.95 M20.6 8.72 H28.25", A, 2.4)  # F
+  + p("M32.5 3.05 V15.05 M32.5 3.05 H41.85 M32.5 8.72 H40.15", A, 2.4))  # F
 
 # ---------------------------------------------------------------- réfrigérateur
 w("refrigerateur",
