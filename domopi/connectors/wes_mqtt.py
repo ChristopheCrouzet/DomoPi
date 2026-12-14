@@ -238,8 +238,11 @@ class WesMqttConnector(Connector):
 
         Formes gérées : {{ value_json.SW1 }}, {{ value_json['SW1'] }},
         {{ value_json["SW1"] }}, chemins imbriqués ({{ value_json.TOR.SW1 }}),
-        et filtres ignorés ({{ value_json.SW1 | int }}). Sans template, la
-        charge utile est renvoyée telle quelle.
+        et filtres ignorés ({{ value_json.SW1 | int }}). Zigbee2MQTT 2.14
+        enrobe le tout d'un test de présence, et n'affiche pas les booléens :
+          {% if "state" in value_json %}{{ value_json["state"] }}{% endif %}
+          {% if "x" in value_json %}{% if value_json["x"] %}true{% else %}...
+        Sans template, la charge utile est renvoyée telle quelle.
         """
         if not (template and "value_json" in template):
             return payload
@@ -247,9 +250,13 @@ class WesMqttConnector(Connector):
             data = json.loads(payload)
         except ValueError:
             return None
-        # Partie utile du template : ce qui suit « value_json », filtres et
-        # accolades retirés.
-        expr = template.split("value_json", 1)[1].split("}}")[0].split("|")[0].strip()
+        # Partie utile du template : le premier accès « value_json.x » ou
+        # « value_json['x'] », filtres et accolades retirés. On le cherche
+        # d'abord dans ce qui est affiché ({{ ... }}), sinon dans les tests.
+        shown = template[max(template.find("{{"), 0):]
+        m = (re.search(r"value_json\s*([.\[][^%}|]*)", shown)
+             or re.search(r"value_json\s*([.\[][^%}|]*)", template))
+        expr = m.group(1).strip() if m else ""
         # .a['b']["c"] -> ['a', 'b', 'c']
         keys = [k for k in re.split(r"[.\[\]'\"]+", expr) if k]
         for k in keys:

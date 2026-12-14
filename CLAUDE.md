@@ -167,7 +167,7 @@ l'outillage Claude — cf. le `CLAUDE.md` racine) :
 | `backup_example.py` | cœur métier | `backup.py` **sans serveur** : archive et manifeste, rétention, planification (écrêtage des mois, rattrapage), restauration des icônes, fusion d'historique (appariement, non-écrasement), écrasement complet avec et sans conservation de l'historique, garde-fous (traversée de chemin, archive étrangère, réglages invalides) — 50 contrôles |
 | `backup_ftp_example.py` | export FTP | `ftp_upload`/`ftp_test` contre un **serveur FTP minimal en stdlib** (PASV et mode actif, anonyme, création du dossier distant, **serveur qui acquiesce au CWD sans changer de dossier**, canal de données coupé, transfert tronqué, dépôt vide de 0 octet, et **FTPS réel** sur certificat auto-signé : serveur exigeant la reprise de session TLS (avec contrôle négatif prouvant que le `ftplib` nu se fait bien refuser) et clôture TLS impolie — les deux pannes Freebox) — 44 contrôles |
 | `backup_api_example.py` | API + rôles | parcours HTTP complet sur le serveur de dév : réglages et leurs 400, sauvegarde et suivi du job, téléchargement, import (dont le refus sans session **avant** lecture du corps), restaurations, 409 de concurrence, suppression, refus 403 pour un lecteur — 49 contrôles, ré-entrant |
-| `zigbee_example.py` | connecteur Zigbee | `connectors/zigbee.py` **sans broker ni dongle** : un faux client MQTT rejoue ce que publie Zigbee2MQTT (annonces, états JSON, topics `bridge/…`) et capture les commandes — filtrage et nommage, lecture/pilotage par type d'appareil, appairage/renommage/retrait, non-régression WES, puis import et routes HTTP — 66 contrôles |
+| `zigbee_example.py` | connecteur Zigbee | `connectors/zigbee.py` **sans broker ni dongle** : un faux client MQTT rejoue ce que publie Zigbee2MQTT (annonces, états JSON, topics `bridge/…`) et capture les commandes — filtrage et nommage, lecture/pilotage par type d'appareil, appairage/renommage/retrait, non-régression WES, puis import et routes HTTP — 74 contrôles |
 
 ```powershell
 $py  = "M:\Domotique\Domopi\domopi setup\venv\Scripts\python.exe"
@@ -855,11 +855,15 @@ config dans `static/js/admin.js:CONN_FIELDS` / `CONN_DEFAULTS`.
   - `device_options.retain: true` dans la configuration de Zigbee2MQTT : sans
     lui les états ne sont publiés qu'au changement, et un redémarrage de
     DomoPi laisse les ampoules « sans réponse ».
-  - **Non vérifié sur matériel au 12/11/2026** : `setup-zigbee.sh` n'a pu être
-    exécuté (root requis), et aucun appareil n'était appairé — le format des
-    annonces vient du code source de Zigbee2MQTT 2.14, pas d'une capture. Au
-    premier appareil réel, capturer le broker (`mosquitto_sub … -t '#' -v`)
-    et confronter. Non repris : `climate` (têtes thermostatiques), `number`/
+  - **Templates enrobés** (premier appareil réel, prise SONOFF S60ZBTPF,
+    14/12/2026) : Zigbee2MQTT 2.14.3 publie `{% if "state" in value_json %}
+    {{ value_json["state"] }}{% endif %}`, et un `{% if value_json["x"] %}true…`
+    sans `{{ }}` pour les booléens. `_extract` s'arrêtait au `value_json` du
+    test : aucune valeur relue, donc tuile toujours « éteinte » et seul
+    l'allumage possible. Les annonces réelles se lisent sans accès au broker :
+    `journalctl -u zigbee2mqtt -o cat | grep homeassistant/`.
+  - **Non vérifié sur matériel** : ampoules, volets, télécommandes, sondes —
+    leur format vient du code source de Zigbee2MQTT, pas d'une capture. Non repris : `climate` (têtes thermostatiques), `number`/
     `select`, la saturation des couleurs (fixée à 100 %).
 
 ## API (main.py)
