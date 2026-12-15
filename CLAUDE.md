@@ -139,7 +139,10 @@ OpenSSH 9.5 de Windows face à OpenSSH ≥ 10), l'extrait dans `/opt/domopi`,
 réinstalle les dépendances si `requirements.txt` a changé, redémarre le
 service (`sudo systemctl restart domopi`, autorisé sans mot de passe via
 `/etc/sudoers.d/claude-domopi`) et vérifie que l'API répond (401 attendu sur
-`/api/me`). Base, secret et config nginx/mosquitto ne sont jamais touchés.
+`/api/me`). Le service met **~4-5 s** à répondre (lancement de Python +
+startup) : `deploy-remote.sh` réessaie chaque seconde jusqu'à 30 s — l'ancienne
+attente fixe de 3 s donnait un faux « échec » (502 de nginx) alors que le
+service démarrait normalement. Base, secret et config nginx/mosquitto ne sont jamais touchés.
 
 Accès direct pour diagnostic : `ssh PI-SERVER "journalctl -u domopi -n 50 --no-pager"`.
 

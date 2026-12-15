@@ -15,12 +15,19 @@ if [ "$old" != "$new" ]; then
 fi
 
 sudo -n /usr/bin/systemctl restart domopi
-sleep 3
-state=$(systemctl is-active domopi)
-echo "service : $state"
+# Le démarrage prend ~4 s sur le Pi 4 (lancement de Python + startup de
+# l'app ; plus long une fois, si une conversion de données copie la base
+# d'abord) : on réessaie jusqu'à 30 s au lieu d'une attente fixe, sinon nginx
+# répond 502 et le déploiement est déclaré en échec à tort.
+code=000
+for i in $(seq 1 30); do
+  sleep 1
+  code=$(curl -sk -o /dev/null -w "%{http_code}" https://127.0.0.1/api/me || true)
+  [ "$code" = "401" ] && break
+done
+state=$(systemctl is-active domopi || true)
+echo "service : $state (prêt en ${i} s)"
 [ "$state" = "active" ]
-
-code=$(curl -sk -o /dev/null -w "%{http_code}" https://127.0.0.1/api/me)
 echo "API /api/me : $code"
 if [ "$code" != "401" ]; then
   echo "--- derniers logs du service ---"
