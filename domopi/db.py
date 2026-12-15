@@ -11,6 +11,9 @@ Tables :
   pages            pages de visualisation (arborescentes, plusieurs racines)
   widgets          éléments posés sur les pages
   journal          journal applicatif horodaté
+  scenarios        scénarios (déclencheurs, condition, actions — JSON)
+  scenario_timers  échéances des actions à durée (action inverse à exécuter)
+  push_subs        abonnements Web Push (un par appareil et par compte)
 """
 import json
 import os
@@ -123,6 +126,38 @@ CREATE TABLE IF NOT EXISTS journal(
   source TEXT NOT NULL,
   message TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS scenarios(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  definition TEXT NOT NULL DEFAULT '{}',       -- JSON validé par scenarios.validate
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+-- État d'exécution persistant : survit à un redémarrage (une échéance
+-- dépassée pendant l'arrêt est exécutée à la reprise). Volontairement hors
+-- des sauvegardes (backup.TABLES) : c'est un état, pas un réglage.
+CREATE TABLE IF NOT EXISTS scenario_timers(
+  id INTEGER PRIMARY KEY,
+  scenario_id INTEGER NOT NULL,
+  device_id INTEGER NOT NULL,
+  value TEXT NOT NULL,                         -- valeur de l'action inverse
+  due_ts REAL NOT NULL,                        -- échéance (epoch s)
+  label TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0          -- essais en échec
+);
+CREATE TABLE IF NOT EXISTS push_subs(
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT UNIQUE NOT NULL,               -- adresse chez le service push
+  p256dh TEXT NOT NULL,                        -- clé publique de l'appareil
+  auth TEXT NOT NULL,                          -- secret d'authentification
+  label TEXT NOT NULL DEFAULT '',              -- nom de l'appareil (saisi)
+  origin TEXT NOT NULL DEFAULT '',             -- adresse du site à l'abonnement
+  created INTEGER NOT NULL,
+  last_ok INTEGER,                             -- dernier envoi accepté
+  last_error TEXT NOT NULL DEFAULT ''
+);
 CREATE INDEX IF NOT EXISTS idx_measures_dev_ts ON measures(device_id, ts);
 CREATE INDEX IF NOT EXISTS idx_journal_ts ON journal(ts);
 """
@@ -162,6 +197,13 @@ DEFAULT_SETTINGS = {
     "backup_ftp_dir": "",
     "backup_ftp_pasv": "1",
     "backup_ftp_tls": "0",
+    # Scénarios (scenarios.py)
+    "scenario_poll_s": "15",         # lecture des contrôleurs HTTP par le moteur
+    "scenario_max_duration_s": "43200",  # plafond de sécurité d'une durée d'action
+    "tempo_today_device": "",        # id du périphérique donnant la couleur du jour
+    "tempo_tomorrow_device": "",     # ... et celle du lendemain
+    "notify_url": "",                # notification HTTP POST (ntfy) ; vide = journal seul
+    "notify_token": "",              # jeton Bearer facultatif
 }
 
 

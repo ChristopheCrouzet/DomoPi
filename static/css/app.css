@@ -228,7 +228,7 @@ table.diag td { font-family: var(--mono); font-size: .8rem; vertical-align: top;
 /* ---------------- formulaires ---------------- */
 label { display: block; font-size: .82rem; color: var(--muted); margin: .5rem 0 .15rem; }
 input[type=text], input[type=password], input[type=number],
-input[type=datetime-local], select, textarea {
+input[type=datetime-local], input[type=time], select, textarea {
   width: 100%; background: var(--bg); color: var(--txt);
   border: 1px solid var(--line); border-radius: 7px; padding: .45rem .6rem;
 }
@@ -393,6 +393,55 @@ dialog { background: var(--panel); color: var(--txt); border: 1px solid var(--li
   .zg-table .zg-st { flex: 1; }
 }
 dialog::backdrop { background: rgba(0,0,0,.6); }
+dialog.wide { max-width: min(980px, 96vw); }
+/* Scénarios (admin) : cartes de la liste et éditeur d'arbres ET/OU */
+.sc-card { display: flex; gap: .7rem; align-items: flex-start; flex-wrap: wrap;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+  padding: .55rem .7rem; margin-bottom: .5rem; }
+.sc-card.off { opacity: .6; }
+.sc-card .sc-main { flex: 1 1 320px; min-width: 0; }
+.sc-card .sc-name { font-weight: 600; }
+.sc-card .sc-sum { color: var(--muted); font-size: .8rem; margin-top: .15rem;
+  overflow-wrap: anywhere; }
+.sc-card .sc-acts { display: flex; gap: .3rem; flex-wrap: wrap; align-items: center; }
+.sc-badge { display: inline-block; border-radius: 999px; padding: .02rem .55rem;
+  font-size: .74rem; border: 1px solid var(--line); color: var(--muted);
+  margin-left: .4rem; vertical-align: .05rem; }
+.sc-badge.run { border-color: #58c470; color: #58c470; }
+.sc-badge.wait { border-color: var(--warn); color: var(--warn); }
+.sc-badge.err { border-color: var(--err); color: var(--err); }
+.sc-sec { border: 1px solid var(--line); border-radius: 10px; padding: .5rem .6rem;
+  margin: .7rem 0; }
+.sc-sec > h3 { margin: 0 0 .35rem; }
+.sc-group { border-left: 2px solid var(--copper); padding: .15rem 0 .15rem .55rem;
+  margin: .3rem 0; }
+.sc-group .sc-group { border-left-color: var(--amber); }
+.sc-ghead { display: flex; gap: .35rem; align-items: center; flex-wrap: wrap;
+  font-size: .82rem; color: var(--muted); }
+.sc-ghead select { width: auto; padding: .15rem .3rem; }
+.sc-item { background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 8px; padding: .35rem .5rem; margin: .3rem 0; }
+/* Alignement par le haut : un texte sous un champ (aide, valeur invalide) ne
+   doit pas remonter le champ par rapport à ses voisins (alignement « end »
+   de .row). Les cases à cocher (.fix) restent calées en bas, face aux champs. */
+.sc-item .row { gap: .4rem; align-items: flex-start; }
+.sc-item .row > .fix { align-self: flex-end; }
+.sc-item .row > * { min-width: 110px; }
+.sc-item label { margin-top: .15rem; font-size: .76rem; }
+.sc-item .sc-ihead { display: flex; gap: .35rem; align-items: center; }
+.sc-item .sc-ihead select { flex: 1; }
+.sc-item .sc-ihead .sc-n { color: var(--amber); font-family: var(--mono);
+  font-size: .8rem; min-width: 1.4rem; }
+.sc-days { display: flex; gap: .25rem; flex-wrap: wrap; }
+.sc-days label { display: inline-flex; align-items: center; gap: .15rem;
+  margin: 0; font-size: .78rem; color: var(--txt); }
+.sc-days input { width: auto; }
+.sc-multi { max-height: 9rem; overflow-y: auto; border: 1px solid var(--line);
+  border-radius: 6px; padding: .2rem .4rem; background: var(--bg); }
+.sc-multi label { display: flex; gap: .35rem; align-items: center; margin: .1rem 0;
+  font-size: .8rem; color: var(--txt); }
+.sc-multi input { width: auto; }
+.sc-help { color: var(--muted); font-size: .76rem; margin: .2rem 0 0; }
 /* bouton de fermeture [X] en haut à droite des dialogues */
 .dlg-x { position: absolute; top: .45rem; right: .55rem; z-index: 1;
   background: transparent; border: 1px solid transparent; color: var(--muted);

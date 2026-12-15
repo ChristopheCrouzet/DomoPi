@@ -16,7 +16,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from . import backup, db, auth, export_ods, formula, icon_ai, journal, poller
+from . import backup, db, auth, export_ods, formula, icon_ai, journal, poller, scenarios
+from . import scenario_templates, webpush
 from .connectors import REGISTRY
 # Chemins des dossiers statiques : définis une seule fois, dans backup.py (qui
 # les archive) et réutilisés ici (uploads, montage /static).
@@ -45,6 +46,11 @@ async def startup():
     auth.ensure_admin(os.environ.get("DOMOPI_ADMIN_USER", "admin"),
                       os.environ.get("DOMOPI_ADMIN_PASSWORD", "changeme"))
     asyncio.create_task(poller.run_forever())
+    try:                               # ancien mode de durée « table » -> boutons
+        scenarios.migrate_table_durations()
+    except Exception as exc:
+        journal.error("scenarios", f"conversion des durées « table » impossible : {exc}")
+    scenarios.ENGINE.start()           # thread dédié, à la seconde
     journal.info("system", "DomoPi démarré")
 
 
@@ -88,7 +94,10 @@ SETTABLE = {"poll_interval_s", "raw_retention_days", "journal_level",
             "backup_period", "backup_ftp_enabled", "backup_ftp_host",
             "backup_ftp_port", "backup_ftp_anon", "backup_ftp_user",
             "backup_ftp_pass", "backup_ftp_dir", "backup_ftp_pasv",
-            "backup_ftp_tls"}
+            "backup_ftp_tls",
+            # scénarios (validés par _check_scenario_setting)
+            "scenario_poll_s", "scenario_max_duration_s", "tempo_today_device",
+            "tempo_tomorrow_device", "notify_url", "notify_token"}
 
 # Réglages d'affichage exposés aux lecteurs (le visualiseur formate les valeurs
 # des tuiles avec, sans avoir accès aux réglages complets réservés à l'admin).
@@ -121,6 +130,24 @@ def _check_chart_ranges(value: str) -> str:
                             "entre 1 heure et 1 an et un mode d'affichage.")
 
 
+def _check_scenario_setting(k: str, v: str) -> str:
+    v = v.strip()
+    if k == "scenario_poll_s":
+        if not v.isdigit() or not 5 <= int(v) <= 3600:
+            raise HTTPException(400, "Lecture des box HTTP : entre 5 et 3600 s")
+    elif k == "scenario_max_duration_s":
+        if not v.isdigit() or not 60 <= int(v) <= 7 * 86400:
+            raise HTTPException(400, "Durée maximale : entre 60 s et 7 jours")
+    elif k.startswith("tempo_"):
+        if v and not (v.isdigit() and db.get_conn().execute(
+                "SELECT 1 FROM devices WHERE id=?", (int(v),)).fetchone()):
+            raise HTTPException(400, "Périphérique Tempo inconnu")
+    elif k == "notify_url":
+        if v and not re.match(r"^https?://[^\s]+$", v):
+            raise HTTPException(400, "Adresse de notification : http(s)://… attendu")
+    return v
+
+
 @app.get("/api/display")
 async def get_display(request: Request):
     auth.require_user(request)
@@ -131,7 +158,8 @@ async def get_display(request: Request):
 async def get_settings(request: Request):
     auth.require_admin(request)
     rows = db.get_conn().execute("SELECT key,value FROM settings").fetchall()
-    return {r["key"]: r["value"] for r in rows}
+    # la clé privée VAPID (Web Push) ne quitte jamais le serveur
+    return {r["key"]: r["value"] for r in rows if r["key"] != "webpush_vapid_private"}
 
 
 @app.put("/api/settings")
@@ -142,6 +170,10 @@ async def put_settings(request: Request):
         if k in SETTABLE:
             if k == "chart_ranges":
                 v = _check_chart_ranges(str(v))
+            elif k in ("scenario_poll_s", "scenario_max_duration_s",
+                       "tempo_today_device", "tempo_tomorrow_device",
+                       "notify_url", "notify_token"):
+                v = _check_scenario_setting(k, str(v))
             elif k.startswith("backup_"):
                 try:
                     v = backup.check_setting(k, str(v))
@@ -547,6 +579,10 @@ async def delete_device(did: int, request: Request):
         raise HTTPException(404, "Périphérique inconnu")
     if row["connector_id"] != db.virtual_connector_id():
         raise HTTPException(400, "Seuls les capteurs virtuels se suppriment ici")
+    users = scenarios.dependents(did)
+    if users:
+        raise HTTPException(400, f"« {row['name']} » est utilisé par le(s) "
+                            f"scénario(s) : {', '.join(users)}. Modifiez-les d'abord.")
     conn.execute("DELETE FROM devices WHERE id=?", (did,))
     conn.commit()
     journal.info("devices", f"capteur virtuel supprimé : {row['name']}")
@@ -644,6 +680,7 @@ async def set_device(did: int, request: Request):
         detail = getattr(inst, "last_error", "")
         raise HTTPException(502, f"Échec de la commande — {detail}" if detail
                             else "Échec de la commande")
+    scenarios.ENGINE.wake.set()        # désarmement depuis le téléphone : immédiat
     return {"ok": True}
 
 
@@ -903,7 +940,149 @@ async def delete_widget(wid: int, request: Request):
     return {"ok": True}
 
 
-# ================================================================ journal
+# ================================================================ scénarios
+def _scenario_dict(r, status: dict) -> dict:
+    d = dict(r)
+    d["definition"] = json.loads(d["definition"] or "{}")
+    d["status"] = status.get(r["id"]) or {"running": False, "timers": []}
+    return d
+
+
+@app.get("/api/scenarios")
+async def list_scenarios(request: Request):
+    """Scénarios et leur état d'exécution (admin)."""
+    auth.require_admin(request)
+    st = scenarios.ENGINE.status()
+    rows = db.get_conn().execute(
+        "SELECT * FROM scenarios ORDER BY sort_order, name").fetchall()
+    return {"now": int(time.time()),
+            "scenarios": [_scenario_dict(r, st.get("scenarios", {})) for r in rows]}
+
+
+@app.get("/api/scenarios/status")
+async def scenarios_status(request: Request):
+    """État d'exécution seul (rafraîchi toutes les 2 s par l'admin)."""
+    auth.require_admin(request)
+    return scenarios.ENGINE.status()
+
+
+def _scenario_body(b: dict, sid: int | None, row=None) -> tuple:
+    name = str(b.get("name", row["name"] if row else "") or "").strip()
+    if not name:
+        raise HTTPException(400, "Nom du scénario obligatoire")
+    if len(name) > 80:
+        raise HTTPException(400, "Nom du scénario : 80 caractères au plus")
+    conn = db.get_conn()
+    dup = conn.execute("SELECT 1 FROM scenarios WHERE name=? AND id IS NOT ?",
+                       (name, sid)).fetchone()
+    if dup:
+        raise HTTPException(400, f"Un scénario « {name} » existe déjà")
+    if "definition" in b or row is None:
+        try:
+            defn = scenarios.validate(b.get("definition") or {}, sid)
+        except scenarios.ScenarioError as exc:
+            raise HTTPException(400, str(exc))
+        dtext = json.dumps(defn, ensure_ascii=False)
+    else:
+        dtext = row["definition"]
+    return (name,
+            str(b.get("description", row["description"] if row else "") or "")[:500],
+            1 if b.get("enabled", row["enabled"] if row else 1) else 0,
+            dtext,
+            int(b.get("sort_order", row["sort_order"] if row else 0) or 0))
+
+
+@app.post("/api/scenarios")
+async def create_scenario(request: Request):
+    auth.require_admin(request)
+    vals = _scenario_body(await request.json(), None)
+    conn = db.get_conn()
+    cur = conn.execute("INSERT INTO scenarios(name,description,enabled,definition,"
+                       "sort_order) VALUES(?,?,?,?,?)", vals)
+    conn.commit()
+    journal.info("scenarios", f"scénario créé : {vals[0]}")
+    scenarios.ENGINE.command("reload")
+    return {"id": cur.lastrowid}
+
+
+@app.put("/api/scenarios/{sid}")
+async def update_scenario(sid: int, request: Request):
+    auth.require_admin(request)
+    conn = db.get_conn()
+    row = conn.execute("SELECT * FROM scenarios WHERE id=?", (sid,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Scénario inconnu")
+    b = await request.json()
+    vals = _scenario_body(b, sid, row)
+    conn.execute("UPDATE scenarios SET name=?, description=?, enabled=?, "
+                 "definition=?, sort_order=? WHERE id=?", vals + (sid,))
+    conn.commit()
+    what = ("activé" if vals[2] else "désactivé") if set(b) == {"enabled"} else "modifié"
+    journal.info("scenarios", f"scénario {what} : {vals[0]}")
+    scenarios.ENGINE.command("reload")
+    return {"ok": True}
+
+
+@app.delete("/api/scenarios/{sid}")
+async def delete_scenario(sid: int, request: Request):
+    """Suppression : le moteur exécute les actions inverses en attente."""
+    auth.require_admin(request)
+    conn = db.get_conn()
+    row = conn.execute("SELECT name FROM scenarios WHERE id=?", (sid,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Scénario inconnu")
+    users = []
+    for r in conn.execute("SELECT name, definition FROM scenarios WHERE id<>?", (sid,)):
+        d = json.loads(r["definition"] or "{}")
+        refs = [a.get("scenario") for a in d.get("actions", [])] + \
+               [c.get("scenario") for c in scenarios._walk(d.get("condition") or {})]
+        if sid in refs:
+            users.append(r["name"])
+    if users:
+        raise HTTPException(400, f"« {row['name']} » est utilisé par : "
+                            f"{', '.join(users)}. Modifiez-les d'abord.")
+    conn.execute("DELETE FROM scenarios WHERE id=?", (sid,))
+    conn.commit()
+    journal.info("scenarios", f"scénario supprimé : {row['name']}")
+    scenarios.ENGINE.command("reload")
+    return {"ok": True}
+
+
+@app.post("/api/scenarios/template/{kind}")
+async def scenario_template(kind: str, request: Request):
+    """Crée les scénarios d'un modèle (alarme, recharge) et leurs sorties
+    virtuelles ; renvoie les ids créés."""
+    auth.require_admin(request)
+    fn = scenario_templates.TEMPLATES.get(kind)
+    if fn is None:
+        raise HTTPException(404, "Modèle inconnu")
+    try:
+        ids = fn(await request.json())
+    except scenarios.ScenarioError as exc:
+        raise HTTPException(400, str(exc))
+    scenarios.ENGINE.command("reload")
+    return {"ids": ids}
+
+
+@app.post("/api/scenarios/{sid}/run")
+async def run_scenario(sid: int, request: Request):
+    """Exécution à la demande ; `force` ignore la condition."""
+    auth.require_admin(request)
+    if not db.get_conn().execute("SELECT 1 FROM scenarios WHERE id=?", (sid,)).fetchone():
+        raise HTTPException(404, "Scénario inconnu")
+    b = await request.json()
+    scenarios.ENGINE.command("run", sid, bool(b.get("force")))
+    return {"ok": True}
+
+
+@app.post("/api/scenarios/{sid}/stop")
+async def stop_scenario(sid: int, request: Request):
+    auth.require_admin(request)
+    scenarios.ENGINE.command("stop", sid)
+    return {"ok": True}
+
+
+@app.get("/api/journal")
 @app.get("/api/journal")
 async def get_journal(request: Request, limit: int = 200, level: str = ""):
     auth.require_user(request)
@@ -1166,6 +1345,122 @@ async def upload_background(request: Request, file: UploadFile = File(...)):
 
 
 # ================================================================ statique
+# ================================================================ Web Push
+def _push_row(r) -> dict:
+    return {k: r[k] for k in ("id", "label", "created", "last_ok", "last_error")} | {
+        "service": (re.match(r"https://([^/]+)", r["endpoint"]) or [None, ""])[1]}
+
+
+@app.get("/api/push/key")
+async def push_key(request: Request):
+    """Clé publique VAPID (applicationServerKey) et abonnements du compte."""
+    user = auth.require_user(request)
+    rows = db.get_conn().execute("SELECT * FROM push_subs WHERE user_id=?",
+                                 (user["u"],)).fetchall()
+    return {"public_key": webpush.public_key(),
+            "endpoints": [r["endpoint"] for r in rows]}
+
+
+@app.post("/api/push/subscribe")
+async def push_subscribe(request: Request):
+    """Enregistre l'abonnement de cet appareil pour le compte connecté."""
+    user = auth.require_user(request)
+    b = await request.json()
+    try:
+        endpoint, p256dh, auth_s = webpush.check_subscription(b.get("subscription") or {})
+    except webpush.PushError as exc:
+        raise HTTPException(400, str(exc))
+    label = str(b.get("label") or "").strip()[:60] or "Appareil"
+    origin = request.headers.get("origin") or f"{request.url.scheme}://{request.url.netloc}"
+    # derrière nginx, l'en-tête Origin porte l'adresse publique (https://…)
+    conn = db.get_conn()
+    conn.execute(
+        "INSERT INTO push_subs(user_id,endpoint,p256dh,auth,label,origin,created) "
+        "VALUES(?,?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET "
+        "user_id=excluded.user_id, p256dh=excluded.p256dh, auth=excluded.auth, "
+        "label=excluded.label, origin=excluded.origin, last_error=''",
+        (user["u"], endpoint, p256dh, auth_s, label, origin, int(time.time())))
+    conn.commit()
+    journal.info("push", f"notifications activées : {label} ({user['n']})")
+    return {"ok": True}
+
+
+@app.post("/api/push/unsubscribe")
+async def push_unsubscribe(request: Request):
+    user = auth.require_user(request)
+    b = await request.json()
+    conn = db.get_conn()
+    n = conn.execute("DELETE FROM push_subs WHERE endpoint=? AND user_id=?",
+                     (str(b.get("endpoint") or ""), user["u"])).rowcount
+    conn.commit()
+    if n:
+        journal.info("push", f"notifications désactivées sur un appareil ({user['n']})")
+    return {"ok": True}
+
+
+@app.post("/api/push/test")
+async def push_test(request: Request):
+    """Notification d'essai : vers l'appareil appelant (endpoint), ou — admin —
+    vers un abonnement désigné par son id."""
+    user = auth.require_user(request)
+    b = await request.json()
+    conn = db.get_conn()
+    if b.get("id") is not None:
+        auth.require_admin(request)
+        row = conn.execute("SELECT * FROM push_subs WHERE id=?", (int(b["id"]),)).fetchone()
+    else:
+        row = conn.execute("SELECT * FROM push_subs WHERE endpoint=? AND user_id=?",
+                           (str(b.get("endpoint") or ""), user["u"])).fetchone()
+    if not row:
+        raise HTTPException(404, "Appareil non abonné")
+    ok, err = await asyncio.to_thread(
+        webpush.send_one, dict(row), "DomoPi", "Notification d'essai : tout fonctionne.",
+        "test")
+    if not ok:
+        raise HTTPException(502, err)
+    return {"ok": True}
+
+
+@app.get("/api/push/subs")
+async def push_subs(request: Request):
+    """Appareils abonnés, tous comptes (admin)."""
+    auth.require_admin(request)
+    rows = db.get_conn().execute(
+        "SELECT p.*, u.username FROM push_subs p JOIN users u ON u.id=p.user_id "
+        "ORDER BY u.username, p.created").fetchall()
+    return [_push_row(r) | {"username": r["username"]} for r in rows]
+
+
+@app.delete("/api/push/subs/{pid}")
+async def push_sub_delete(pid: int, request: Request):
+    auth.require_admin(request)
+    conn = db.get_conn()
+    conn.execute("DELETE FROM push_subs WHERE id=?", (pid,))
+    conn.commit()
+    return {"ok": True}
+
+
+# Le service worker est servi à la racine : sa portée couvre alors toute
+# l'appli (« / »), ce qu'iOS attend d'une appli d'écran d'accueil.
+@app.get("/sw.js")
+async def service_worker():
+    return FileResponse(os.path.join(STATIC_DIR, "sw.js"),
+                        media_type="application/javascript",
+                        headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/manifest.webmanifest")
+async def manifest():
+    title = db.get_setting("site_title", "DomoPi") or "DomoPi"
+    return JSONResponse({
+        "name": title, "short_name": title[:12], "start_url": "/", "scope": "/",
+        "display": "standalone", "background_color": "#12161c",
+        "theme_color": "#12161c", "lang": "fr",
+        "icons": [{"src": f"/static/app-icon-{n}.png", "sizes": f"{n}x{n}",
+                   "type": "image/png", "purpose": "any"} for n in (192, 512)]},
+        media_type="application/manifest+json")
+
+
 @app.get("/")
 async def index():
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))

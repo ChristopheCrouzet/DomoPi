@@ -232,6 +232,93 @@ réellement enregistré.
 - **Comptes** : un administrateur, plus des comptes « lecteur » (consultation et
   pilotage des sorties autorisées, sans accès aux réglages).
 
+### Scénarios
+
+Onglet **« Scénarios »** de l'administration. Un scénario se **déclenche** sur
+un événement, vérifie une **condition**, puis exécute ses **actions** dans
+l'ordre. Rien n'est codé en dur : seuils, heures, durées, équipements,
+séquences et messages se règlent dans l'éditeur.
+
+- **Déclencheurs** (combinables en ET / OU, groupes imbriqués) : franchissement
+  de seuil (montée, descente ou les deux, avec hystérésis), changement d'état
+  tout-ou-rien (front montant, descendant ou les deux), valeur précise (mode,
+  bouton de télécommande), intrusion (liste de détecteurs Zigbee de mouvement
+  et d'ouverture), séquence de boutons d'une télécommande, calendrier (date
+  précise, heure quotidienne avec jours de la semaine, plage horaire), jour
+  Tempo (bleu, blanc, rouge — aujourd'hui ou demain), périodicité (toutes les
+  N secondes, minutes, heures ou jours), demande manuelle (bouton).
+  Dans un groupe **ET**, le scénario part quand l'un des éléments se produit
+  **et** que les autres sont réunis (« porte ouverte ET entre 22 h et 6 h »).
+- **Conditions** (ET / OU imbriqués, vide = toujours vraie) : valeur d'un
+  périphérique comparée par =, ≠, <, >, ≤, ≥ — avec en option « vraie depuis
+  au moins N secondes » (délai d'armement) —, état d'un autre scénario (en
+  cours, inactif, activé, désactivé), plage horaire, jour Tempo.
+- **Actions** : commande d'un périphérique (marche, arrêt, position de volet,
+  intensité… — la valeur proposée suit le périphérique : marche/arrêt pour un
+  tout-ou-rien, liste des boutons pour une échelle à boutons seuls, nombre
+  entre le minimum et le maximum pour une autre échelle), calcul par formule écrit dans une sortie virtuelle, lancer /
+  arrêter / activer / désactiver un autre scénario, notification, pause.
+- **Durées** : une commande peut durer (fixe, calculée par formule, ou valeur
+  d'un périphérique). Dans le modèle
+  de recharge, la durée est la **valeur du bouton** demandé : chaque bouton de
+  l'échelle « Recharge voiture » vaut une durée en minutes et porte le niveau
+  en libellé (43 → « 10 % ») — pour retoucher une durée ou ajouter un niveau,
+  on modifie l'échelle, et seulement elle. À la fin, l'**action inverse** est
+  exécutée (« off » par défaut, ou « @prev » pour remettre la valeur d'avant).
+  Les échéances survivent à un redémarrage du Pi, un échec de l'action de fin
+  est retenté chaque minute, et toute durée est plafonnée (coupure de
+  sécurité, réglable par action ou globalement).
+- **Options** : nouveau déclenchement pendant l'exécution — *ignorer*,
+  *remplacer* ou *mettre en attente* ; *condition de maintien* (le scénario
+  s'arrête dès que sa condition devient fausse) ; la désactivation interrompt
+  ou non l'exécution en cours. **Arrêter** un scénario exécute ses actions de
+  fin.
+- **Données du système** (mode, alarme armée, boutons de demande, résultats de
+  calcul) : ce sont des **sorties virtuelles** (capteur virtuel sans formule).
+  Elles s'affichent en tuile et se pilotent depuis le téléphone ; une échelle
+  « boutons seuls » en fait un bouton à plusieurs niveaux.
+- **Modèles** : « Modèle : alarme » et « Modèle : recharge de voiture » créent
+  en un clic les sorties virtuelles et les scénarios correspondants ; vous ne
+  choisissez que vos équipements (détecteurs, sirène, télécommande, prise).
+  Tout se retouche ensuite dans l'éditeur.
+- **Réglages des scénarios** : source de la couleur **Tempo** (le périphérique
+  qui la donne : capteur du WES, de la box ou sortie virtuelle — texte
+  bleu/blanc/rouge ou code 1/2/3), adresse de **notification** (HTTP POST au
+  format ntfy ; vide = notifications au journal seulement), cadence de lecture
+  des box interrogées en HTTP (eedomus, Yamaha ; les contrôleurs MQTT — WES,
+  Zigbee — sont lus à chaque seconde), durée maximale par défaut.
+
+Chaque exécution est tracée dans le journal ; un scénario qui se redéclenche
+en boucle (il modifie ce qui le déclenche) est désactivé automatiquement.
+
+### Notifications push sur le téléphone
+
+Les notifications des scénarios (intrusion de l'alarme…) arrivent **sur le
+téléphone, appli fermée et écran verrouillé**, sans service tiers à créer.
+
+**Sur iPhone** (iOS 16.4 ou plus récent), une seule fois par appareil :
+
+1. Ouvrez DomoPi dans **Safari** (adresse HTTPS habituelle), touchez
+   **Partager** puis **« Sur l'écran d'accueil »**.
+2. Ouvrez DomoPi **depuis cette icône** (pas depuis Safari, ni depuis une
+   icône créée avec l'app Raccourcis) et reconnectez-vous : l'appli de l'écran
+   d'accueil a sa propre session.
+3. Touchez la **cloche 🔔** du bandeau, nommez l'appareil, **Activer les
+   notifications**, puis acceptez la demande d'iOS. « Envoyer un test » vérifie
+   la chaîne de bout en bout.
+
+Ensuite l'appli peut être fermée : les notifications arrivent quand même.
+Supprimer l'icône de l'écran d'accueil supprime l'abonnement. Les
+notifications suivent les réglages d'iOS (Concentration, Ne pas déranger) :
+iOS ne permet pas les « alertes critiques » à une appli web.
+
+Les appareils abonnés sont listés dans **Paramètres → Scénarios → Réglages des
+scénarios** (compte, service, dernier envoi réussi), avec « Tester » et
+« Retirer ». Un abonnement que le service push déclare expiré est retiré
+automatiquement. Les messages sont chiffrés pour l'appareil : Apple ne peut pas
+les lire. Prévu, pas encore validé : Android (Chrome), qui fonctionne sur le
+même principe sans passer par l'écran d'accueil.
+
 ---
 
 ## Sécurité
@@ -332,7 +419,8 @@ Une sauvegarde est une archive `.tar.gz` réunissant **toutes les données
 utilisateur** : la base complète (réglages, contrôleurs *avec leurs
 identifiants*, périphériques, échelles, pages et widgets, comptes, historique
 des mesures et journal), les icônes, les fonds de page et la clé de signature
-des sessions. Elle est écrite en `0600` dans `/var/lib/domopi/backups`
+des sessions, la clé d'application des notifications push (les téléphones
+abonnés continuent de recevoir après une restauration). Elle est écrite en `0600` dans `/var/lib/domopi/backups`
 (dossier réglable) et **contient des identifiants : traitez-la comme un
 secret**.
 

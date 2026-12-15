@@ -2,7 +2,7 @@
 (function () {
   const $ = s => document.querySelector(s);
   let icons = [], backgrounds = [], devices = [], pages = [], scales = [],
-      currentWePage = null;
+      currentWePage = null, scSettings = null;
 
   const api = async (url, opts) => {
     const r = await fetch(url, Object.assign({ headers: { "Content-Type": "application/json" } }, opts));
@@ -47,6 +47,7 @@
   function dialog(html, onOpen) {
     const dlg = $("#dlg"); $("#dlg-body").innerHTML = html;
     dlg.onclose = null;          // la fenêtre d'essai y accroche son suivi
+    dlg.classList.remove("wide"); // l'éditeur de scénarios l'élargit
     if (onOpen) onOpen(dlg);
     dlg.showModal();
     return dlg;
@@ -163,6 +164,8 @@
     DomoTile.setRanges(chartRanges);
     renderRanges();
     fillBackupSettings(s);
+    scSettings = s;
+    if (devices.length) fillScenarioSettings(s);
   }
   /* Enregistrement à la volée, comme le tableau des périphériques : chaque
      champ part à la sortie de la cellule (« change »), aucun bouton
@@ -575,6 +578,7 @@
     renderDevices();
     renderVirtuals();
     renderScales();      // compteurs « n périphériques » des cartes d'échelles
+    if (scSettings) fillScenarioSettings(scSettings);   // listes Tempo
   }
   const isVirtual = d => d.connector_type === "virtual";
   let devSort = { key: "", dir: 1 };
@@ -1829,13 +1833,759 @@
     });
   }
 
+  /* ============================================ scénarios
+     Liste (état d'exécution relu toutes les 2 s quand l'onglet est visible)
+     et éditeur : déclencheurs et conditions en arbres ET/OU imbriqués,
+     actions ordonnées. Le modèle édité (`W`) est muté champ par champ ; seuls
+     les changements de structure (ajout, retrait, type, mode) re-rendent
+     l'éditeur. Le serveur valide tout (scenarios.validate) : un refus 400
+     garde la fenêtre ouverte avec le message. */
+  let scList = [], scStatus = {}, scPoll = null;
+  const DAYS = ["lun", "mar", "mer", "jeu", "ven", "sam", "dim"];
+  const UNIT_LBL = { s: "s", min: "min", h: "h", d: "j" };
+  const TRIG_TYPES = [
+    ["state", "Changement d'état (tout ou rien)"], ["threshold", "Seuil sur une valeur"],
+    ["value", "Valeur précise (mode, bouton de télécommande…)"],
+    ["intrusion", "Intrusion (détecteurs de mouvement / ouverture)"],
+    ["sequence", "Séquence de télécommande"], ["schedule", "Calendrier"],
+    ["tempo", "Jour Tempo"], ["periodic", "Périodicité"],
+    ["manual", "Demande manuelle (bouton)"]];
+  const COND_TYPES = [
+    ["device", "Valeur d'un périphérique (mode, armement…)"],
+    ["scenario", "État d'un autre scénario"], ["time", "Plage horaire"],
+    ["tempo", "Jour Tempo"]];
+  const ACT_TYPES = [
+    ["device", "Commande d'un périphérique"], ["formula", "Calcul (formule) → sortie virtuelle"],
+    ["scenario", "Lancer / arrêter / activer un scénario"],
+    ["notify", "Notification"], ["pause", "Pause"]];
+  const OPS = [["=", "="], ["!=", "≠"], ["<", "<"], [">", ">"], ["<=", "≤"], [">=", "≥"]];
+  const NEW = {
+    state: () => ({ type: "state", device: "", edge: "rising" }),
+    threshold: () => ({ type: "threshold", device: "", value: "", direction: "up", hysteresis: 0 }),
+    value: () => ({ type: "value", device: "", op: "=", value: "" }),
+    intrusion: () => ({ type: "intrusion", devices: [] }),
+    sequence: () => ({ type: "sequence", device: "", steps: [], timeout_s: 10 }),
+    schedule: () => ({ type: "schedule", mode: "daily", time: "22:00", days: [] }),
+    tempo: () => ({ type: "tempo", day: "today", colors: ["rouge"] }),
+    periodic: () => ({ type: "periodic", every: 10, unit: "min" }),
+    manual: () => ({ type: "manual", device: "" }),
+    c_device: () => ({ type: "device", device: "", op: "=", value: "", for_s: 0 }),
+    c_scenario: () => ({ type: "scenario", scenario: "", state: "running" }),
+    c_time: () => ({ type: "time", start: "22:00", end: "06:00", days: [] }),
+    c_tempo: () => ({ type: "tempo", day: "today", colors: ["rouge"] }),
+    a_device: () => ({ type: "device", device: "", value: "on", duration: null }),
+    a_formula: () => ({ type: "formula", expr: "", device: "" }),
+    a_scenario: () => ({ type: "scenario", do: "start", scenario: "" }),
+    a_notify: () => ({ type: "notify", title: "", message: "" }),
+    a_pause: () => ({ type: "pause", duration: { mode: "fixed", value: 5, unit: "s" } }),
+  };
+  const writable = d => isVirtual(d) && !((d.meta || {}).formula || "").trim();
+  const devName = id => (devices.find(d => d.id === +id) || {}).name || `#${id} (supprimé)`;
+  const scName = id => (scList.find(s => s.id === +id) || {}).name || `#${id}`;
+
+  /* ---------- résumés en français (cartes de la liste) */
+  const fmtDur = d => !d ? "" : d.mode === "fixed" ? `${d.value} ${UNIT_LBL[d.unit]}`
+    : d.mode === "formula" ? `formule ${d.expr} ${UNIT_LBL[d.unit]}`
+    : d.mode === "device" ? `valeur de « ${devName(d.device)} » (${UNIT_LBL[d.unit]})`
+    : "durée à revoir";
+  const daysTxt = ds => ds && ds.length ? " (" + ds.map(i => DAYS[i]).join(", ") + ")" : "";
+  function trigTxt(t) {
+    switch (t.type) {
+      case "threshold": return `« ${devName(t.device)} » franchit ${t.value} ` +
+        ({ up: "en montant", down: "en descendant", both: "" }[t.direction] || "");
+      case "state": return `« ${devName(t.device)} » ` +
+        ({ rising: "passe en marche", falling: "passe à l'arrêt", both: "change" }[t.edge]);
+      case "value": return `« ${devName(t.device)} » ${(OPS.find(o => o[0] === t.op) || ["", t.op])[1]} ${t.value}`;
+      case "intrusion": return `intrusion (${t.devices.length} détecteur${t.devices.length > 1 ? "s" : ""})`;
+      case "sequence": return `séquence ${t.steps.join(" → ")} sur « ${devName(t.device)} »`;
+      case "schedule": return t.mode === "at" ? `le ${t.at.replace("T", " à ")}`
+        : t.mode === "daily" ? `à ${t.time}${daysTxt(t.days)}` : `plage ${t.start}–${t.end}${daysTxt(t.days)}`;
+      case "tempo": return `Tempo ${t.day === "today" ? "du jour" : "de demain"} ${t.colors.join("/")}`;
+      case "periodic": return `toutes les ${t.every} ${UNIT_LBL[t.unit]}`;
+      case "manual": return `demande « ${devName(t.device)} »`;
+    }
+    return t.type;
+  }
+  function condTxt(c) {
+    switch (c.type) {
+      case "device": return `« ${devName(c.device)} » ${(OPS.find(o => o[0] === c.op) || ["", c.op])[1]} ${c.value}` +
+        (c.for_s ? ` depuis ${c.for_s} s` : "");
+      case "scenario": return `« ${scName(c.scenario)} » ` +
+        ({ running: "en cours", idle: "inactif", enabled: "activé", disabled: "désactivé" }[c.state]);
+      case "time": return `entre ${c.start} et ${c.end}${daysTxt(c.days)}`;
+      case "tempo": return `Tempo ${c.day === "today" ? "du jour" : "de demain"} ${c.colors.join("/")}`;
+    }
+    return c.type;
+  }
+  const groupTxt = (g, leaf, top) => {
+    const parts = g.items.map(it => it.items ? groupTxt(it, leaf, false) : leaf(it))
+      .filter(Boolean);
+    const s = parts.join(g.op === "and" ? " ET " : " OU ");
+    return !top && parts.length > 1 ? `(${s})` : s;
+  };
+
+  /* ---------- liste */
+  async function loadScenarios() {
+    const r = await api("/api/scenarios");
+    scList = r.scenarios;
+    scStatus = Object.fromEntries(scList.map(s => [s.id, s.status]));
+    renderScenarios();
+  }
+  const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleString("fr-FR",
+    { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+  function scBadge(s) {
+    const st = scStatus[s.id] || {};
+    if (!s.enabled && !st.running) return `<span class="sc-badge">désactivé</span>`;
+    if (st.running) {
+      const tm = (st.timers || [])[0];
+      return `<span class="sc-badge run">en cours</span>` +
+        (tm ? ` <span class="muted" style="font-size:.78rem">fin : ${esc(tm.label)} à ${fmtTime(tm.due_ts)}` +
+              (tm.attempts ? ` — <span style="color:var(--err)">${tm.attempts} échec(s)</span>` : "") + "</span>" : "") +
+        (st.queued ? ` <span class="sc-badge wait">demande en attente</span>` : "");
+    }
+    let h = `<span class="sc-badge">inactif</span>`;
+    if (st.last_start) h += ` <span class="muted" style="font-size:.78rem">dernière exécution ${fmtTime(st.last_start)} (${esc(st.last_cause)})</span>`;
+    if (st.last_error) h += ` <span class="sc-badge err" title="${esc(st.last_error)}">erreur</span>`;
+    return h;
+  }
+  function renderScenarios() {
+    const box = $("#sc-list");
+    if (!scList.length) {
+      box.innerHTML = `<p class="muted">Aucun scénario. Créez-en un, ou partez d'un modèle.</p>`;
+      return;
+    }
+    box.innerHTML = "";
+    scList.forEach(s => {
+      const d = s.definition, st = scStatus[s.id] || {};
+      const trig = d.triggers.items.length ? groupTxt(d.triggers, trigTxt, true)
+        : "aucun déclencheur (lancé par un autre scénario ou à la main)";
+      const cond = d.condition.items.length ? " — si " + groupTxt(d.condition, condTxt, true) : "";
+      const div = document.createElement("div");
+      div.className = "sc-card" + (s.enabled ? "" : " off");
+      div.innerHTML = `<div class="fix" style="padding-top:.15rem"><input type="checkbox"
+          title="Activé" ${s.enabled ? "checked" : ""} style="width:auto"></div>
+        <div class="sc-main"><span class="sc-name">${esc(s.name)}</span>
+          <span class="sc-st">${scBadge(s)}</span>
+          <div class="sc-sum">Quand ${esc(trig)}${esc(cond)} → ${d.actions.length} action(s)</div>
+          ${s.description ? `<div class="sc-sum">${esc(s.description)}</div>` : ""}</div>
+        <div class="sc-acts">
+          <button class="btn sm" data-a="run">Exécuter</button>
+          <button class="btn sm" data-a="stop" ${st.running ? "" : "hidden"}>Arrêter</button>
+          <button class="btn sm" data-a="edit">Modifier</button>
+          <button class="btn sm" data-a="dup">Dupliquer</button>
+          <button class="btn sm danger" data-a="del">Supprimer</button></div>`;
+      div.dataset.id = s.id;
+      div.querySelector("input").onchange = async e => {
+        try {
+          await api(`/api/scenarios/${s.id}`, { method: "PUT",
+            body: JSON.stringify({ enabled: e.target.checked ? 1 : 0 }) });
+          toast(e.target.checked ? "Scénario activé" : "Scénario désactivé");
+        } catch (err) { toast(err.message); }
+        loadScenarios();
+      };
+      const act = (a, fn) => div.querySelector(`[data-a=${a}]`).onclick = fn;
+      act("run", async () => {
+        const force = d.condition.items.length &&
+          confirm("Ignorer la condition du scénario pour cette exécution ?\n" +
+                  "OK = exécuter sans condition · Annuler = exécuter si la condition est remplie");
+        try { await api(`/api/scenarios/${s.id}/run`, { method: "POST",
+          body: JSON.stringify({ force: !!force }) }); toast("Exécution demandée — voir le journal"); }
+        catch (e) { toast(e.message); }
+        setTimeout(pollScenarios, 600);
+      });
+      act("stop", async () => {
+        try { await api(`/api/scenarios/${s.id}/stop`, { method: "POST" }); toast("Arrêt demandé"); }
+        catch (e) { toast(e.message); }
+        setTimeout(pollScenarios, 600);
+      });
+      act("edit", () => scenarioEditor(s));
+      act("dup", () => scenarioEditor({ name: s.name + " (copie)", description: s.description,
+        enabled: 0, definition: JSON.parse(JSON.stringify(d)) }));
+      act("del", async () => {
+        if (!confirm(`Supprimer le scénario « ${s.name} » ?` +
+                     (st.running ? "\nIl est en cours : ses actions de fin seront exécutées." : ""))) return;
+        try { await api(`/api/scenarios/${s.id}`, { method: "DELETE" }); toast("Scénario supprimé"); }
+        catch (e) { return toast(e.message); }
+        loadScenarios();
+      });
+      box.appendChild(div);
+    });
+  }
+  async function pollScenarios() {
+    if ($("#tab-scenarios").hidden || document.hidden) return;
+    let r;
+    try { r = await api("/api/scenarios/status"); } catch { return; }
+    scStatus = r.scenarios || {};
+    document.querySelectorAll("#sc-list .sc-card").forEach(div => {
+      const s = scList.find(x => x.id === +div.dataset.id);
+      if (!s) return;
+      div.querySelector(".sc-st").innerHTML = scBadge(s);
+      div.querySelector("[data-a=stop]").hidden = !(scStatus[s.id] || {}).running;
+    });
+  }
+
+  /* ---------- éléments de formulaire */
+  function el(tag, attrs = {}, kids = []) {
+    const e = document.createElement(tag);
+    Object.entries(attrs).forEach(([k, v]) => {
+      if (k.startsWith("on")) e[k] = v; else if (v !== null && v !== undefined) e.setAttribute(k, v);
+    });
+    [].concat(kids).forEach(k => e.append(k));
+    return e;
+  }
+  function sel(options, value, onchange) {
+    const s = el("select", { onchange: () => onchange(s.value) });
+    options.forEach(([v, l, grp]) => s.append(el("option", { value: v }, l)));
+    s.value = value ?? "";
+    if (s.selectedIndex < 0 && options.length) s.value = options[0][0];
+    return s;
+  }
+  function devSelect(value, onchange, filter) {
+    const s = el("select", { onchange: () => onchange(s.value ? +s.value : "") });
+    s.append(el("option", { value: "" }, "— choisir —"));
+    const list = devices.filter(filter || (() => true))
+      .sort((a, b) => a.name.localeCompare(b.name, "fr"));
+    const groups = {};
+    list.forEach(d => (groups[d.connector_name] = groups[d.connector_name] || []).push(d));
+    Object.entries(groups).forEach(([g, ds]) => {
+      const og = el("optgroup", { label: g });
+      ds.forEach(d => og.append(el("option", { value: d.id },
+        `${d.name}${d.last_value != null ? "  (" + d.last_value + ")" : ""}`)));
+      s.append(og);
+    });
+    s.value = value === "" || value == null ? "" : String(value);
+    return s;
+  }
+  const inp = (type, value, oninput, attrs = {}) => {
+    const i = el("input", Object.assign({ type }, attrs));
+    i.value = value ?? "";
+    i.oninput = () => oninput(i.value);
+    return i;
+  };
+  const field = (label, ctrl, help) => el("div", {}, [el("label", {}, label), ctrl]
+    .concat(help ? [el("p", { class: "sc-help" }, help)] : []));
+  function daysBox(item, key = "days") {
+    const box = el("div", { class: "sc-days" });
+    DAYS.forEach((d, i) => {
+      const cb = el("input", { type: "checkbox" });
+      cb.checked = (item[key] || []).includes(i);
+      cb.onchange = () => {
+        const s = new Set(item[key] || []);
+        cb.checked ? s.add(i) : s.delete(i);
+        item[key] = [...s].sort();
+      };
+      box.append(el("label", {}, [cb, d]));
+    });
+    return field("Jours (aucun coché = tous)", box);
+  }
+  function colorsBox(item) {
+    const box = el("div", { class: "sc-days" });
+    ["bleu", "blanc", "rouge"].forEach(c => {
+      const cb = el("input", { type: "checkbox" });
+      cb.checked = item.colors.includes(c);
+      cb.onchange = () => {
+        item.colors = ["bleu", "blanc", "rouge"].filter(x =>
+          x === c ? cb.checked : item.colors.includes(x));
+      };
+      box.append(el("label", {}, [cb, c]));
+    });
+    return field("Couleurs", box);
+  }
+  const unitSel = (o, rerender) => sel(Object.entries(UNIT_LBL).map(([k, v]) =>
+    [k, { s: "secondes", min: "minutes", h: "heures", d: "jours" }[k]]), o.unit, v => o.unit = v);
+
+  function durationEditor(item, allowNone, rerender) {
+    const d = item.duration;
+    const mode = d ? d.mode : "none";
+    const modes = (allowNone ? [["none", "sans durée"]] : []).concat([
+      ["fixed", "durée fixe"], ["formula", "durée calculée (formule)"],
+      ["device", "valeur d'un périphérique"]]);
+    const row = el("div", { class: "row" });
+    row.append(field("Durée", sel(modes, mode, v => {
+      item.duration = v === "none" ? null : v === "fixed" ? { mode: v, value: 5, unit: "min" }
+        : v === "formula" ? { mode: v, expr: "", unit: "min" }
+        : { mode: v, device: "", unit: "min" };
+      rerender();
+    })));
+    if (!d) return row;
+    if (d.mode === "fixed")
+      row.append(field("Valeur", inp("number", d.value, v => d.value = v, { min: 0, step: "any" })));
+    if (d.mode === "formula")
+      row.append(field("Formule", inp("text", d.expr, v => d.expr = v,
+        { placeholder: "{Niveau demandé} * 6" })));
+    if (d.mode === "device") {
+      const s = devSelect(d.device, v => d.device = v);
+      s.title = "Ex. bouton de demande dont l'échelle porte la durée en valeur et le niveau en libellé.";
+      row.append(field("Durée lue sur", s));
+    }
+    row.append(field("Unité", unitSel(d)));
+    return row;
+  }
+
+  /* ---------- valeur envoyée à un périphérique (même règle que le serveur,
+     scenarios.check_value) : échelle à boutons seuls → liste des boutons ;
+     autre échelle → nombre entre min et max ; sans échelle → on/off, sauf
+     sortie virtuelle sans formule (valeur libre). `withPrev` ajoute
+     « valeur d'avant » (@prev) pour l'action de fin. */
+  function valueKind(devId) {
+    const d = devices.find(x => String(x.id) === String(devId));
+    if (!d) return { k: "none" };
+    const sc = scales.find(x => x.id === d.scale_id);
+    if (sc && sc.stops.length && sc.hide_slider) return { k: "enum", sc };
+    if (sc) return { k: "range", sc };
+    return writable(d) ? { k: "free" } : { k: "tor" };
+  }
+  function valueDefault(devId, inverse) {
+    const vk = valueKind(devId);
+    if (vk.k === "enum") return String(vk.sc.stops[inverse ? 0 : vk.sc.stops.length - 1].value);
+    if (vk.k === "range") return String(inverse ? vk.sc.vmin : vk.sc.vmax);
+    if (vk.k === "tor") return inverse ? "off" : "on";
+    return inverse ? "0" : "";
+  }
+  function valueCtl(devId, value, onchange, withPrev) {
+    const vk = valueKind(devId);
+    const cur = String(value ?? "").trim();
+    const wrap = el("div");
+    const warn = msg => wrap.append(el("div", { class: "sc-help", style: "color:var(--err)" }, msg));
+    const prev = withPrev ? [["@prev", "valeur d'avant"]] : [];
+    let opts = null;
+    if (vk.k === "enum") opts = prev.concat(vk.sc.stops.map(st =>
+      [String(st.value), st.label ? `${st.label} (${st.value})` : String(st.value)]));
+    if (vk.k === "tor") opts = prev.concat([["on", "marche (on)"], ["off", "arrêt (off)"]]);
+    if (opts) {
+      const ok = opts.find(([v]) => v === cur || (!isNaN(parseFloat(cur)) && parseFloat(v) === parseFloat(cur))
+        || ({ "1": "on", "0": "off" })[cur.toLowerCase()] === v || cur.toLowerCase() === v);
+      const s = sel(ok ? opts : [["", "— choisir —"]].concat(opts), ok ? ok[0] : "", onchange);
+      if (ok && ok[0] !== cur) onchange(ok[0]);          // normalisée (ex. « ON » → on)
+      wrap.append(s);
+      if (!ok && cur) warn(`« ${cur} » n'est pas une valeur possible pour ce périphérique.`);
+      return wrap;
+    }
+    if (vk.k === "range") {
+      const isPrev = withPrev && cur === "@prev";
+      const n = inp("number", isPrev ? "" : cur, v => onchange(v),
+        { min: vk.sc.vmin, max: vk.sc.vmax, step: "any",
+          placeholder: `${vk.sc.vmin} à ${vk.sc.vmax}${vk.sc.unit ? " " + vk.sc.unit : ""}` });
+      if (withPrev) {
+        const m = sel([["@prev", "valeur d'avant"], ["n", "valeur :"]], isPrev ? "@prev" : "n", v => {
+          n.hidden = v === "@prev";
+          onchange(v === "@prev" ? "@prev" : (n.value || String(vk.sc.vmin)));
+        });
+        n.hidden = isPrev;
+        wrap.append(m);
+      }
+      wrap.append(n);
+      const x = parseFloat(cur.replace(",", "."));
+      if (cur && !(withPrev && cur === "@prev") && (isNaN(x) || x < vk.sc.vmin || x > vk.sc.vmax))
+        warn(`« ${cur} » : valeur numérique entre ${vk.sc.vmin} et ${vk.sc.vmax} attendue.`);
+      return wrap;
+    }
+    wrap.append(inp("text", cur, v => onchange(v), { placeholder: withPrev ? "0, ou @prev" : "valeur" }));
+    return wrap;
+  }
+
+  /* ---------- feuilles */
+  function leafEditor(item, kind, ctx) {
+    const box = el("div", { class: "sc-item" });
+    const types = kind === "t" ? TRIG_TYPES : kind === "c" ? COND_TYPES : ACT_TYPES;
+    const pre = kind === "t" ? "" : kind + "_";
+    const head = el("div", { class: "sc-ihead" });
+    if (kind === "a") head.append(el("span", { class: "sc-n" }, `${ctx.index + 1}.`));
+    head.append(sel(types, item.type, v => {
+      const fresh = NEW[pre + v]();
+      Object.keys(item).forEach(k => delete item[k]);
+      Object.assign(item, fresh);
+      ctx.rerender();
+    }));
+    if (kind === "a") {
+      head.append(el("button", { class: "btn sm", title: "Monter", onclick: ctx.up }, "↑"));
+      head.append(el("button", { class: "btn sm", title: "Descendre", onclick: ctx.down }, "↓"));
+    }
+    head.append(el("button", { class: "btn sm danger", title: "Retirer", onclick: ctx.remove }, "×"));
+    box.append(head);
+    const row = el("div", { class: "row" });
+    const R = ctx.rerender;
+    const t = item.type;
+    const add = (...f) => row.append(...f);
+    const dev = (key = "device", label = "Périphérique", filter) =>
+      field(label, devSelect(item[key], v => item[key] = v, filter));
+    if (kind === "t") {
+      if (t === "threshold") add(dev(),
+        field("Sens", sel([["up", "en montant"], ["down", "en descendant"], ["both", "dans les deux sens"]],
+          item.direction, v => item.direction = v)),
+        field("Seuil", inp("number", item.value, v => item.value = v, { step: "any" })),
+        field("Hystérésis", inp("number", item.hysteresis, v => item.hysteresis = v, { step: "any", min: 0 })));
+      if (t === "state") add(dev(), field("Front", sel([["rising", "montant (passe en marche)"],
+        ["falling", "descendant (passe à l'arrêt)"], ["both", "les deux"]], item.edge, v => item.edge = v)));
+      if (t === "value") add(dev(), field("Opérateur", sel(OPS, item.op, v => item.op = v)),
+        field("Valeur", inp("text", item.value, v => item.value = v, { placeholder: "absent, 1_single, 3…" })));
+      if (t === "manual") add(dev("device", "Bouton (sortie virtuelle)", writable));
+      if (t === "sequence") add(dev("device", "Télécommande (action)"),
+        field("Appuis, dans l'ordre (séparés par ,)", inp("text", (item.steps || []).join(", "),
+          v => item.steps = v.split(",").map(x => x.trim()).filter(Boolean),
+          { placeholder: "1_single, 3_single, 2_single" })),
+        field("Délai max entre appuis (s)", inp("number", item.timeout_s, v => item.timeout_s = v, { min: 1, max: 600 })));
+      if (t === "intrusion") {
+        const box2 = el("div", { class: "sc-multi" });
+        devices.slice().sort((a, b) => a.name.localeCompare(b.name, "fr")).forEach(d => {
+          const cb = el("input", { type: "checkbox" });
+          cb.checked = item.devices.includes(d.id);
+          cb.onchange = () => {
+            item.devices = item.devices.filter(x => x !== d.id);
+            if (cb.checked) item.devices.push(d.id);
+          };
+          box2.append(el("label", {}, [cb, `${d.name} — ${d.connector_name}`]));
+        });
+        add(field("Détecteurs concernés (front montant = intrusion)", box2));
+      }
+      if (t === "schedule") {
+        add(field("Type", sel([["daily", "heure quotidienne"], ["range", "plage horaire (début)"],
+          ["at", "date et heure précises"]], item.mode, v => {
+          Object.assign(item, v === "at" ? { mode: v, at: "" }
+            : v === "daily" ? { mode: v, time: "22:00", days: [] }
+            : { mode: v, start: "22:00", end: "06:00", days: [] });
+          R();
+        })));
+        if (item.mode === "at") add(field("Date et heure", inp("datetime-local", item.at, v => item.at = v)));
+        if (item.mode === "daily") add(field("Heure", inp("time", item.time, v => item.time = v)), daysBox(item));
+        if (item.mode === "range") add(field("Début", inp("time", item.start, v => item.start = v)),
+          field("Fin", inp("time", item.end, v => item.end = v)), daysBox(item));
+      }
+      if (t === "tempo") add(field("Jour", sel([["today", "aujourd'hui"], ["tomorrow", "demain"]],
+        item.day, v => item.day = v)), colorsBox(item));
+      if (t === "periodic") add(field("Toutes les", inp("number", item.every, v => item.every = v, { min: 1 })),
+        field("Unité", unitSel(item)));
+    }
+    if (kind === "c") {
+      if (t === "device") add(dev(), field("Opérateur", sel(OPS, item.op, v => item.op = v)),
+        field("Valeur", inp("text", item.value, v => item.value = v)),
+        field("Vraie depuis au moins (s)", inp("number", item.for_s, v => item.for_s = v,
+          { min: 0, title: "ex. délai avant armement effectif : armée depuis au moins 30 s" })));
+      if (t === "scenario") add(field("Scénario", sel(
+        [["", "— choisir —"]].concat(scList.filter(s => s.id !== ctx.sid).map(s => [String(s.id), s.name])),
+        String(item.scenario), v => item.scenario = v ? +v : "")),
+        field("État", sel([["running", "en cours"], ["idle", "inactif"], ["enabled", "activé"],
+          ["disabled", "désactivé"]], item.state, v => item.state = v)));
+      if (t === "time") add(field("De", inp("time", item.start, v => item.start = v)),
+        field("À", inp("time", item.end, v => item.end = v)), daysBox(item));
+      if (t === "tempo") add(field("Jour", sel([["today", "aujourd'hui"], ["tomorrow", "demain"]],
+        item.day, v => item.day = v)), colorsBox(item));
+    }
+    if (kind === "a") {
+      if (t === "device") {
+        // changer de périphérique change le type de valeur : on repart d'une valeur valide
+        add(field("Périphérique", devSelect(item.device, v => {
+          item.device = v; item.value = valueDefault(v);
+          if (item.inverse !== undefined && item.inverse !== "@prev") item.inverse = valueDefault(v, true);
+          R();
+        })), field("Valeur envoyée", valueCtl(item.device, item.value, v => item.value = v, false)));
+        box.append(row);
+        box.append(durationEditor(item, true, R));
+        if (item.duration) {
+          const r2 = el("div", { class: "row" });
+          if (item.inverse === undefined) item.inverse = valueDefault(item.device, true);
+          r2.append(field("Action inverse à la fin",
+            valueCtl(item.device, item.inverse, v => item.inverse = v, true)));
+          r2.append(field("Plafond de sécurité (min, vide = réglage général)",
+            inp("number", item.max_s ? item.max_s / 60 : "", v => item.max_s = v ? Math.round(v * 60) : null,
+              { min: 1, step: "any" })));
+          const cb = el("input", { type: "checkbox", style: "width:auto" });
+          cb.checked = !!item.wait;
+          cb.onchange = () => item.wait = cb.checked;
+          r2.append(el("div", { class: "fix" }, el("label", {}, [cb, " attendre la fin avant l'action suivante"])));
+          box.append(r2);
+        }
+        return box;
+      }
+      if (t === "formula") add(field("Formule", inp("text", item.expr, v => item.expr = v,
+        { placeholder: "({Temp salon} + {Temp chambre}) / 2" })),
+        dev("device", "Sortie calculée (sortie virtuelle)", writable));
+      if (t === "scenario") add(field("Opération", sel([["start", "lancer"], ["stop", "arrêter (actions de fin exécutées)"],
+        ["enable", "activer"], ["disable", "désactiver"]], item.do, v => item.do = v)),
+        field("Scénario", sel([["", "— choisir —"]].concat(scList.filter(s => s.id !== ctx.sid)
+          .map(s => [String(s.id), s.name])), String(item.scenario), v => item.scenario = v ? +v : "")));
+      if (t === "notify") add(field("Titre (facultatif)", inp("text", item.title, v => item.title = v)),
+        field("Message", inp("text", item.message, v => item.message = v,
+          { placeholder: "Intrusion ! Température : {Temp salon}" }),
+          "{Nom d'un périphérique} est remplacé par sa valeur, {scenario} par le nom du scénario"));
+      if (t === "pause") { box.append(row); box.append(durationEditor(item, false, R)); return box; }
+    }
+    box.append(row);
+    return box;
+  }
+
+  /* ---------- groupes ET/OU (récursif) */
+  function groupEditor(g, kind, depth, ctx) {
+    const box = el("div", { class: "sc-group" });
+    const head = el("div", { class: "sc-ghead" });
+    head.append(depth ? "Groupe :" : (kind === "t" ? "Déclencher quand" : "Exécuter si"));
+    head.append(sel([["or", kind === "t" ? "l'un des éléments se produit (OU)" : "l'une est vraie (OU)"],
+      ["and", kind === "t" ? "tous sont réunis (ET)" : "toutes sont vraies (ET)"]], g.op, v => g.op = v));
+    head.append(el("button", { class: "btn sm", onclick: () => {
+      g.items.push(NEW[(kind === "t" ? "" : "c_") + (kind === "t" ? "state" : "device")]()); ctx.rerender();
+    } }, kind === "t" ? "+ déclencheur" : "+ condition"));
+    if (depth < 5) head.append(el("button", { class: "btn sm", onclick: () => {
+      g.items.push({ op: g.op === "and" ? "or" : "and", items: [] }); ctx.rerender();
+    } }, "+ groupe"));
+    if (depth) head.append(el("button", { class: "btn sm danger", onclick: ctx.remove }, "× groupe"));
+    box.append(head);
+    if (!g.items.length && !depth) box.append(el("p", { class: "sc-help" }, kind === "t"
+      ? "Aucun déclencheur : le scénario ne part qu'à la demande (bouton Exécuter, autre scénario)."
+      : "Aucune condition : le scénario s'exécute dès qu'un déclencheur se produit."));
+    g.items.forEach((it, i) => {
+      const sub = { sid: ctx.sid, rerender: ctx.rerender,
+                    remove: () => { g.items.splice(i, 1); ctx.rerender(); } };
+      box.append(it.items ? groupEditor(it, kind, depth + 1, sub) : leafEditor(it, kind, sub));
+    });
+    return box;
+  }
+
+  /* ---------- fenêtre d'édition */
+  function scenarioEditor(s) {
+    const W = JSON.parse(JSON.stringify(s.definition || {}));
+    W.triggers = W.triggers || { op: "or", items: [] };
+    W.condition = W.condition || { op: "and", items: [] };
+    W.actions = W.actions || [];
+    W.options = Object.assign({ retrigger: "ignore", stop_on_disable: false, hold: false }, W.options);
+    const meta = { name: s.name || "", description: s.description || "",
+                   enabled: s.id ? !!s.enabled : true };
+    const dlg = dialog(`<button class="dlg-x" id="sc-x" title="Fermer">✕</button>
+      <h2 style="margin-top:0">${s.id ? "Modifier le scénario" : "Nouveau scénario"}</h2>
+      <div id="sc-ed"></div>
+      <div class="row" style="margin-top:1rem">
+        <div class="fix"><button class="btn primary" id="sc-save">Enregistrer</button></div>
+        <div class="fix"><button class="btn" id="sc-cancel">Annuler</button></div></div>`);
+    dlg.classList.add("wide");
+    const ed = dlg.querySelector("#sc-ed");
+    function render() {
+      const keep = dlg.scrollTop;
+      ed.innerHTML = "";
+      const r1 = el("div", { class: "row" });
+      r1.append(field("Nom", inp("text", meta.name, v => meta.name = v, { maxlength: 80 })));
+      const cb = el("input", { type: "checkbox", style: "width:auto" });
+      cb.checked = meta.enabled; cb.onchange = () => meta.enabled = cb.checked;
+      r1.append(el("div", { class: "fix" }, el("label", {}, [cb, " activé"])));
+      ed.append(r1);
+      ed.append(field("Description", inp("text", meta.description, v => meta.description = v, { maxlength: 500 })));
+      const ctx = { sid: s.id, rerender: render };
+      const sec = (title, body) => el("div", { class: "sc-sec" }, [el("h3", {}, title)].concat(body));
+      ed.append(sec("Déclencheurs", [groupEditor(W.triggers, "t", 0, ctx)]));
+      ed.append(sec("Conditions", [groupEditor(W.condition, "c", 0, ctx)]));
+      const acts = el("div");
+      W.actions.forEach((a, i) => acts.append(leafEditor(a, "a", { sid: s.id, index: i, rerender: render,
+        remove: () => { W.actions.splice(i, 1); render(); },
+        up: () => { if (i) { W.actions.splice(i - 1, 0, W.actions.splice(i, 1)[0]); render(); } },
+        down: () => { if (i < W.actions.length - 1) { W.actions.splice(i + 1, 0, W.actions.splice(i, 1)[0]); render(); } } })));
+      if (!W.actions.length) acts.append(el("p", { class: "sc-help" }, "Aucune action."));
+      acts.append(el("button", { class: "btn sm", onclick: () => { W.actions.push(NEW.a_device()); render(); } },
+        "+ action"));
+      ed.append(sec("Actions (dans l'ordre)", [acts]));
+      const o = W.options;
+      const cbx = (key, label, help) => {
+        const c = el("input", { type: "checkbox", style: "width:auto" });
+        c.checked = !!o[key]; c.onchange = () => o[key] = c.checked;
+        return el("div", {}, [el("label", { title: help }, [c, " " + label])]);
+      };
+      ed.append(sec("Options", [
+        field("Nouveau déclenchement pendant l'exécution", sel([
+          ["ignore", "ignorer (ne relance pas l'action en cours)"],
+          ["restart", "remplacer (arrêter puis relancer)"],
+          ["queue", "mettre en attente (traité à la fin)"]], o.retrigger, v => o.retrigger = v)),
+        cbx("hold", "condition de maintien : arrêter le scénario dès que la condition devient fausse",
+            "ex. bip continu arrêté au désarmement"),
+        cbx("stop_on_disable", "la désactivation interrompt l'exécution en cours",
+            "sinon, une action en cours va à son terme")]));
+      dlg.scrollTop = keep;
+    }
+    render();
+    const close = () => dlg.close();
+    dlg.querySelector("#sc-x").onclick = close;
+    dlg.querySelector("#sc-cancel").onclick = close;
+    dlg.querySelector("#sc-save").onclick = async () => {
+      const body = { name: meta.name.trim(), description: meta.description.trim(),
+                     enabled: meta.enabled ? 1 : 0, definition: W };
+      try {
+        if (s.id) await api(`/api/scenarios/${s.id}`, { method: "PUT", body: JSON.stringify(body) });
+        else await api("/api/scenarios", { method: "POST", body: JSON.stringify(body) });
+      } catch (e) { return toast(e.message, 5000); }
+      close();
+      toast("Scénario enregistré");
+      loadScenarios();
+    };
+  }
+  $("#sc-add").onclick = () => scenarioEditor({ definition: {} });
+
+  /* ---------- modèles */
+  /* Choix de la sortie virtuelle qui portera l'échelle d'un modèle : la sienne
+     (ex. « Recharge VE 22h ») ou une nouvelle au nom par défaut. L'échelle du
+     modèle lui est associée dans les deux cas (scenario_templates._output). */
+  const outputPick = (id, defName) => {
+    const outs = devices.filter(writable).sort((a, b) => a.name.localeCompare(b.name, "fr"));
+    return `<select id="${id}"><option value="">nouvelle sortie « ${esc(defName)} »</option>${
+      outs.map(d => `<option value="${d.id}">${esc(d.name)}${d.scale_id ? "" : " (sans échelle)"}</option>`).join("")}</select>`;
+  };
+  $("#sc-tpl-alarm").onclick = () => {
+    const opts = devices.slice().sort((a, b) => a.name.localeCompare(b.name, "fr"));
+    const optHtml = opts.map(d => `<option value="${d.id}">${esc(d.name)} — ${esc(d.connector_name)}</option>`).join("");
+    const dlg = dialog(`<h2 style="margin-top:0">Modèle : alarme</h2>
+      <p class="muted">Associe l'échelle « Alarme » (tuile à deux boutons Désarmée /
+        Armée, pilotable depuis le téléphone) à la sortie virtuelle d'état armé
+        choisie ci-dessous — la vôtre ou une nouvelle — et crée les scénarios : bip court
+        puis bip continu sur intrusion si l'alarme est armée, arrêt immédiat au
+        désarmement, et désarmement par la télécommande si elle est choisie. Tout
+        reste modifiable ensuite dans l'éditeur.</p>
+      <div class="row"><div><label>État armé : sortie virtuelle (reçoit l'échelle « Alarme »)</label>
+        ${outputPick("ta-armed", "Alarme armée")}</div></div>
+      <label>Détecteurs (mouvement, ouverture)</label>
+      <div class="sc-multi" id="ta-dets">${opts.map(d => `<label><input type="checkbox" value="${d.id}">
+        ${esc(d.name)} — ${esc(d.connector_name)}</label>`).join("")}</div>
+      <div class="row">
+        <div><label>Sirène / buzzer</label><select id="ta-siren"><option value="">— choisir —</option>${optHtml}</select></div>
+        <div><label>Bip court (s)</label><input id="ta-short" type="number" min="1" max="60" value="2"></div>
+        <div><label>Bip continu (min)</label><input id="ta-long" type="number" min="1" max="60" value="5"></div>
+        <div><label>Délai d'armement (s)</label><input id="ta-delay" type="number" min="0" max="600" value="30"></div>
+      </div>
+      <div class="row">
+        <div><label>Télécommande (facultatif — périphérique « Action »)</label>
+          <select id="ta-remote"><option value="">aucune</option>${optHtml}</select></div>
+        <div><label>Séquence de désarmement (boutons séparés par ,)</label>
+          <input id="ta-steps" type="text" placeholder="1_single, 3_single, 2_single"></div>
+      </div>
+      <div class="row" style="margin-top:1rem">
+        <div class="fix"><button class="btn primary" id="ta-ok">Créer</button></div>
+        <div class="fix"><button class="btn" id="ta-cancel">Annuler</button></div></div>`);
+    dlg.querySelector("#ta-cancel").onclick = () => dlg.close();
+    dlg.querySelector("#ta-ok").onclick = async () => {
+      const q = id => dlg.querySelector(id).value;
+      const body = {
+        detectors: [...dlg.querySelectorAll("#ta-dets input:checked")].map(c => +c.value),
+        siren: q("#ta-siren") ? +q("#ta-siren") : null, short_s: q("#ta-short"),
+        long_min: q("#ta-long"), arm_delay_s: q("#ta-delay"),
+        remote: q("#ta-remote") ? +q("#ta-remote") : null, steps: q("#ta-steps"),
+        armed: q("#ta-armed") ? +q("#ta-armed") : null };
+      try { await api("/api/scenarios/template/alarm", { method: "POST", body: JSON.stringify(body) }); }
+      catch (e) { return toast(e.message, 5000); }
+      dlg.close();
+      toast("Scénarios d'alarme créés");
+      await loadDevices();
+      loadScenarios();
+    };
+  };
+  $("#sc-tpl-recharge").onclick = () => {
+    const opts = devices.filter(d => d.kind === "actuator")
+      .sort((a, b) => a.name.localeCompare(b.name, "fr"));
+    const lv = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+    const dlg = dialog(`<h2 style="margin-top:0">Modèle : recharge de voiture</h2>
+      <p class="muted">Associe l'échelle « Recharge voiture » (tuile à boutons :
+        aucune + un bouton par niveau ; valeur du bouton = durée de charge en
+        minutes, libellé = niveau) à la sortie virtuelle de demande choisie
+        ci-dessous — la vôtre ou une nouvelle — et crée le scénario : une demande reçue hors de la
+        plage creuse est planifiée à l'heure choisie, une demande dans la plage démarre
+        tout de suite ; la prise est alimentée pendant la durée du niveau, puis coupée ;
+        le bouton est remis à zéro au moment du traitement.</p>
+      <div class="row"><div><label>Demande : sortie virtuelle (reçoit l'échelle « Recharge voiture »)</label>
+        ${outputPick("tr-demand", "Recharge demandée")}</div></div>
+      <div class="row">
+        <div><label>Prise commandée</label><select id="tr-plug"><option value="">— choisir —</option>
+          ${opts.map(d => `<option value="${d.id}">${esc(d.name)} — ${esc(d.connector_name)}</option>`).join("")}</select></div>
+        <div><label>Heure de planification</label><input id="tr-plan" type="time" value="22:00"></div>
+        <div><label>Fin de la plage</label><input id="tr-end" type="time" value="06:00"></div>
+      </div>
+      <label>Durée de charge par niveau (minutes) — vide = pas de bouton. Ces durées
+        deviennent la valeur des boutons de l'échelle : c'est là qu'on les retouche ensuite.</label>
+      <div class="row">${lv.map((v, i) => `<div style="min-width:58px"><label>${v} %</label>
+        <input type="number" min="1" max="1440" data-lv="${v}" value="${i < 8 ? 60 * (i + 1) : ""}"></div>`).join("")}</div>
+      <div class="row">
+        <div><label>Coupure de sécurité (h)</label><input id="tr-max" type="number" min="1" max="48" value="10"></div>
+        <div><label>Nouvelle demande pendant une recharge</label><select id="tr-rt">
+          <option value="ignore">ignorer (recharge en cours inchangée)</option>
+          <option value="restart">remplacer la recharge en cours</option>
+          <option value="queue">mettre en file d'attente</option></select></div>
+      </div>
+      <div class="row" style="margin-top:1rem">
+        <div class="fix"><button class="btn primary" id="tr-ok">Créer</button></div>
+        <div class="fix"><button class="btn" id="tr-cancel">Annuler</button></div></div>`);
+    dlg.querySelector("#tr-cancel").onclick = () => dlg.close();
+    dlg.querySelector("#tr-ok").onclick = async () => {
+      const q = id => dlg.querySelector(id).value;
+      const body = { plug: q("#tr-plug") ? +q("#tr-plug") : null, plan_time: q("#tr-plan"),
+        end_time: q("#tr-end"), max_h: q("#tr-max"), retrigger: q("#tr-rt"),
+        demand: q("#tr-demand") ? +q("#tr-demand") : null,
+        levels: [...dlg.querySelectorAll("[data-lv]")].filter(i => i.value.trim() !== "")
+          .map(i => ({ value: +i.dataset.lv, duration_min: i.value })) };
+      try { await api("/api/scenarios/template/recharge", { method: "POST", body: JSON.stringify(body) }); }
+      catch (e) { return toast(e.message, 5000); }
+      dlg.close();
+      toast("Scénario de recharge créé");
+      await loadDevices();
+      loadScenarios();
+    };
+  };
+
+  /* ---------- appareils abonnés aux notifications push */
+  async function loadPushSubs() {
+    const box = $("#push-subs");
+    let rows;
+    try { rows = await api("/api/push/subs"); } catch (e) { box.textContent = e.message; return; }
+    if (!rows.length) {
+      box.innerHTML = `<p class="muted">Aucun appareil abonné pour l'instant.</p>`;
+      return;
+    }
+    const d = ts => ts ? new Date(ts * 1000).toLocaleString("fr-FR",
+      { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+    box.innerHTML = `<table><thead><tr><th>Appareil</th><th>Compte</th><th>Service</th>
+      <th>Abonné le</th><th>Dernier envoi réussi</th><th></th></tr></thead><tbody></tbody></table>`;
+    rows.forEach(r => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${esc(r.label)}${r.last_error ? `<br><small style="color:var(--err)">${esc(r.last_error)}</small>` : ""}</td>
+        <td>${esc(r.username)}</td><td class="mono" style="font-size:.78rem">${esc(r.service)}</td>
+        <td>${d(r.created)}</td><td>${d(r.last_ok)}</td>
+        <td style="white-space:nowrap"><button class="btn sm" data-a="t">Tester</button>
+          <button class="btn sm danger" data-a="x">Retirer</button></td>`;
+      tr.querySelector("[data-a=t]").onclick = async () => {
+        try { await api("/api/push/test", { method: "POST", body: JSON.stringify({ id: r.id }) });
+              toast("Notification d'essai envoyée"); }
+        catch (e) { toast(e.message, 5000); }
+        loadPushSubs();
+      };
+      tr.querySelector("[data-a=x]").onclick = async () => {
+        if (!confirm(`Ne plus notifier « ${r.label} » (${r.username}) ?`)) return;
+        try { await api(`/api/push/subs/${r.id}`, { method: "DELETE" }); } catch (e) { return toast(e.message); }
+        loadPushSubs();
+      };
+      box.querySelector("tbody").appendChild(tr);
+    });
+  }
+
+  /* ---------- réglages (enregistrés à la volée, cf. wireSetting) */
+  function fillScenarioSettings(s) {
+    ["today", "tomorrow"].forEach(k => {
+      const box = $(`#sc-tempo-${k}`);
+      box.innerHTML = `<option value="">— aucune —</option>` + devices.slice()
+        .sort((a, b) => a.name.localeCompare(b.name, "fr"))
+        .map(d => `<option value="${d.id}">${esc(d.name)} — ${esc(d.connector_name)}</option>`).join("");
+      box.value = s[`tempo_${k}_device`] || "";
+    });
+    $("#sc-notify-url").value = s.notify_url || "";
+    $("#sc-notify-token").value = s.notify_token || "";
+    $("#sc-poll").value = s.scenario_poll_s || 15;
+    $("#sc-maxdur").value = (+s.scenario_max_duration_s || 43200) / 3600;
+  }
+  wireSetting("#sc-tempo-today", "tempo_today_device");
+  wireSetting("#sc-tempo-tomorrow", "tempo_tomorrow_device");
+  wireSetting("#sc-notify-url", "notify_url", el => el.value.trim());
+  wireSetting("#sc-notify-token", "notify_token");
+  wireSetting("#sc-poll", "scenario_poll_s");
+  wireSetting("#sc-maxdur", "scenario_max_duration_s", el => String(Math.round(+el.value * 3600)));
+
   /* ============================================ onglets */
-  const TABS = ["pages", "devices", "params", "icons", "general"];
+  const TABS = ["pages", "devices", "scenarios", "params", "icons", "general"];
   function showTab(name) {
     if (!TABS.includes(name)) name = "pages";
     document.querySelectorAll("#tabs .tab").forEach(b =>
       b.classList.toggle("active", b.dataset.tab === name));
     TABS.forEach(t => $("#tab-" + t).hidden = t !== name);
+    if (name === "scenarios") pollScenarios();
     if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
   }
   document.querySelectorAll("#tabs .tab").forEach(b =>
@@ -1857,5 +2607,8 @@
     restoreFilters();            // avant le premier rendu du tableau
     await Promise.all([loadConnectors(), loadDevices(), loadPages(), loadUsers(),
                        loadBackups().catch(e => toast(e.message))]);
+    await loadScenarios().catch(e => toast(e.message));
+    loadPushSubs();
+    setInterval(pollScenarios, 2000);   // seulement si l'onglet est affiché
   })();
 })();

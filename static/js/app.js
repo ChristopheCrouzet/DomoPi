@@ -57,6 +57,111 @@
   $("#btn-admin").onclick = () => location.href = "/static/admin.html";
   $("#btn-journal").onclick = () => { location.hash = "journal"; renderJournal(); };
 
+  /* ------------------------------------------------ notifications push
+     Abonnement Web Push de CET appareil (un par appareil et par compte).
+     iPhone : uniquement dans l'appli ouverte depuis son icône d'écran
+     d'accueil (iOS ≥ 16.4) — dans un onglet Safari, PushManager n'existe pas
+     et la fenêtre explique la marche à suivre. La demande d'autorisation doit
+     partir **directement** du toucher (aucun await avant), sinon iOS la refuse. */
+  const push = {
+    ok: "serviceWorker" in navigator,
+    can: () => "PushManager" in window && "Notification" in window && window.isSecureContext,
+    ios: /iPhone|iPad|iPod/.test(navigator.userAgent),
+    standalone: () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true,
+    reg: null, key: null, mine: [],
+  };
+  const b64ToBytes = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")
+    + "=".repeat((4 - s.length % 4) % 4)), c => c.charCodeAt(0));
+  if (push.ok) {
+    $("#btn-push").hidden = false;
+    navigator.serviceWorker.register("/sw.js").then(r => push.reg = r)
+      .catch(() => { push.ok = false; });
+  }
+  async function pushState() {
+    const k = await api("/api/push/key");
+    push.key = k.public_key; push.mine = k.endpoints;
+    const reg = push.reg || await navigator.serviceWorker.ready;
+    push.reg = reg;
+    const sub = await reg.pushManager.getSubscription();
+    return { sub, on: !!sub && push.mine.includes(sub.endpoint) };
+  }
+  function guessLabel() {
+    const ua = navigator.userAgent;
+    return /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android"
+      : /Windows/.test(ua) ? "PC Windows" : /Mac/.test(ua) ? "Mac" : "Appareil";
+  }
+  async function openPush() {
+    const dlg = $("#push-dlg"), body = $("#push-body");
+    const close = `<div style="margin-top:1rem"><button class="btn" id="pu-close">Fermer</button></div>`;
+    const show = html => { body.innerHTML = `<h2 style="margin-top:0">Notifications sur cet appareil</h2>${html}`;
+      const c = $("#pu-close"); if (c) c.onclick = () => dlg.close(); };
+    if (!dlg.open) dlg.showModal();
+    if (!push.can()) {
+      return show(push.ios && !push.standalone()
+        ? `<p>Sur iPhone, les notifications ne fonctionnent que dans l'<b>appli DomoPi de l'écran
+           d'accueil</b> (iOS 16.4 ou plus récent).</p><ol class="muted">
+           <li>Dans Safari, touchez <b>Partager</b> puis <b>« Sur l'écran d'accueil »</b>.</li>
+           <li>Ouvrez DomoPi depuis cette icône (pas d'une icône créée avec l'app Raccourcis).</li>
+           <li>Revenez ici : la cloche proposera d'activer les notifications.</li></ol>${close}`
+        : !window.isSecureContext
+          ? `<p>Les notifications exigent une connexion <b>HTTPS</b> avec un certificat valide.</p>${close}`
+          : `<p>Ce navigateur ne gère pas les notifications push.</p>${close}`);
+    }
+    show(`<p class="muted">Lecture de l'état…</p>`);
+    let st;
+    try { st = await pushState(); } catch (e) { return show(`<p>${e.message}</p>${close}`); }
+    if (Notification.permission === "denied") {
+      return show(`<p>Les notifications sont <b>bloquées</b> pour DomoPi sur cet appareil.</p>
+        <p class="muted">${push.ios ? "Réglages › Notifications › DomoPi : autorisez-les, puis revenez ici."
+          : "Autorisez-les dans les réglages du site (icône à gauche de l'adresse), puis revenez ici."}</p>${close}`);
+    }
+    if (st.on) {
+      show(`<p>✅ Cet appareil <b>reçoit</b> les notifications de DomoPi (alarme et autres
+          scénarios), même appli fermée.</p>
+        <div class="row" style="margin-top:1rem">
+          <div class="fix"><button class="btn primary" id="pu-test">Envoyer un test</button></div>
+          <div class="fix"><button class="btn danger" id="pu-off">Désactiver</button></div>
+          <div class="fix"><button class="btn" id="pu-close">Fermer</button></div></div>`);
+      $("#pu-test").onclick = async () => {
+        try { await api("/api/push/test", { method: "POST",
+          body: JSON.stringify({ endpoint: st.sub.endpoint }) }); toast("Test envoyé"); }
+        catch (e) { toast(e.message); }
+      };
+      $("#pu-off").onclick = async () => {
+        try {
+          await api("/api/push/unsubscribe", { method: "POST",
+            body: JSON.stringify({ endpoint: st.sub.endpoint }) });
+          await st.sub.unsubscribe();
+          toast("Notifications désactivées");
+        } catch (e) { toast(e.message); }
+        openPush();
+      };
+      return;
+    }
+    show(`<p>Recevoir ici les notifications de DomoPi (intrusion, scénarios), même appli
+        fermée ou téléphone verrouillé.</p>
+      <label for="pu-label">Nom de cet appareil</label>
+      <input id="pu-label" type="text" maxlength="60" value="${guessLabel()}">
+      <div class="row" style="margin-top:1rem">
+        <div class="fix"><button class="btn primary" id="pu-on">Activer les notifications</button></div>
+        <div class="fix"><button class="btn" id="pu-close">Fermer</button></div></div>`);
+    $("#pu-on").onclick = async () => {
+      // 1er await = la demande d'autorisation (geste de l'utilisateur, exigence iOS)
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") return openPush();
+      try {
+        if (st.sub) await st.sub.unsubscribe();   // abonnement d'une autre clé / d'un autre compte
+        const sub = await push.reg.pushManager.subscribe(
+          { userVisibleOnly: true, applicationServerKey: b64ToBytes(push.key) });
+        await api("/api/push/subscribe", { method: "POST", body: JSON.stringify(
+          { subscription: sub.toJSON(), label: $("#pu-label").value }) });
+        toast("Notifications activées");
+      } catch (e) { toast("Activation impossible : " + e.message); }
+      openPush();
+    };
+  }
+  $("#btn-push").onclick = openPush;
+
   /* ------------------------------------------------ données */
   async function loadAll() {
     const [pg, devs, dp] = await Promise.all(

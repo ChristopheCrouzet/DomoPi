@@ -18,6 +18,7 @@
 <nav id="tabs">
   <button class="tab" data-tab="pages">Pages de visualisation</button>
   <button class="tab" data-tab="devices">Périphériques</button>
+  <button class="tab" data-tab="scenarios">Scénarios</button>
   <button class="tab" data-tab="params">Paramètres</button>
   <button class="tab" data-tab="icons">Icônes et fonds de page</button>
   <button class="tab" data-tab="general">Réglages généraux et comptes</button>
@@ -121,6 +122,53 @@
     <tbody id="virt-body"></tbody>
   </table>
   <button class="btn" id="virt-add" style="margin-top:.6rem">+ Ajouter un capteur virtuel</button>
+  </section>
+
+  <section id="tab-scenarios" hidden>
+  <h2>Scénarios</h2>
+  <p class="muted">Un scénario se <b>déclenche</b> sur un événement (capteur,
+     calendrier, Tempo, périodicité, demande manuelle), vérifie une
+     <b>condition</b> (vide = toujours vraie), puis exécute ses <b>actions</b>
+     dans l'ordre. Déclencheurs et conditions se combinent en ET / OU, sur
+     plusieurs niveaux. Les données propres aux scénarios — mode, état armé de
+     l'alarme, boutons de demande, résultats de calcul — sont des
+     <b>sorties virtuelles</b> (onglet Périphériques, capteur virtuel sans
+     formule) : elles s'affichent en tuile et se pilotent depuis le téléphone.
+     Une action peut avoir une <b>durée</b> : à son terme, l'action inverse est
+     exécutée (même après un redémarrage du Pi).</p>
+  <div id="sc-list"></div>
+  <div class="row" style="margin-top:.6rem">
+    <div class="fix"><button class="btn" id="sc-add">+ Nouveau scénario</button></div>
+    <div class="fix"><button class="btn" id="sc-tpl-alarm">Modèle : alarme</button></div>
+    <div class="fix"><button class="btn" id="sc-tpl-recharge">Modèle : recharge de voiture</button></div>
+  </div>
+
+  <h2>Réglages des scénarios</h2>
+  <p class="muted">Chaque champ est enregistré dès qu'on en sort.</p>
+  <div class="row">
+    <div><label for="sc-tempo-today" title="Périphérique dont la valeur est la couleur Tempo du jour : texte (bleu, blanc, rouge) ou code 1/2/3 — par exemple un capteur du WES ou de la box.">Couleur Tempo du jour (source)</label>
+      <select id="sc-tempo-today"></select></div>
+    <div><label for="sc-tempo-tomorrow">Couleur Tempo du lendemain (source)</label>
+      <select id="sc-tempo-tomorrow"></select></div>
+  </div>
+  <div class="row">
+    <div><label for="sc-notify-url" title="Chaque notification est envoyée en HTTP POST à cette adresse (format ntfy : corps = message, en-tête Title). Vide : notifications au journal seulement.">Notifications : adresse HTTP POST (ntfy…)</label>
+      <input id="sc-notify-url" type="text" placeholder="https://ntfy.sh/mon-sujet-secret"></div>
+    <div><label for="sc-notify-token">Jeton d'accès (facultatif)</label>
+      <input id="sc-notify-token" type="password"></div>
+  </div>
+  <h3>Notifications push (appli DomoPi)</h3>
+  <p class="muted">Chaque notification d'un scénario part aussi vers les appareils
+     abonnés : sur chacun, ouvrez DomoPi (sur iPhone, depuis son icône d'écran
+     d'accueil) et touchez la cloche 🔔 du bandeau. Le message est chiffré pour
+     l'appareil et transite par le service push d'Apple, de Google ou de Mozilla.</p>
+  <div id="push-subs"></div>
+  <div class="row">
+    <div><label for="sc-poll" title="Les contrôleurs MQTT (WES, Zigbee) sont lus à chaque seconde ; les box interrogées en HTTP (eedomus, Yamaha) à ce rythme seulement.">Lecture des box HTTP par les scénarios (s)</label>
+      <input id="sc-poll" type="number" min="5" max="3600"></div>
+    <div><label for="sc-maxdur" title="Plafond appliqué à toute durée d'action qui n'a pas le sien : coupure de sécurité (prise de recharge…).">Durée maximale d'une action (heures)</label>
+      <input id="sc-maxdur" type="number" min="1" max="168" step="0.5"></div>
+  </div>
   </section>
 
   <section id="tab-params" hidden>

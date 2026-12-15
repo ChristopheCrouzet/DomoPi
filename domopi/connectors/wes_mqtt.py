@@ -22,12 +22,13 @@ import time
 
 import paho.mqtt.client as mqtt
 
-from .base import Connector
+from .base import Connector, notify_change
 from .. import journal
 
 
 class WesMqttConnector(Connector):
     type_name = "wes_mqtt"
+    live = True      # poll() lit le cache des messages reçus
 
     def __init__(self, connector_id, name, config):
         super().__init__(connector_id, name, config)
@@ -122,6 +123,7 @@ class WesMqttConnector(Connector):
                     self._values[msg.topic] = self._decode(msg.payload)
                     self._times[msg.topic] = time.time()
                     self._counts[msg.topic] = self._counts.get(msg.topic, 0) + 1
+                notify_change()          # réveil du moteur de scénarios
         except Exception as exc:
             journal.error(self.name, f"message MQTT invalide {msg.topic} : {exc}")
 
@@ -272,7 +274,20 @@ class WesMqttConnector(Connector):
         return data if not isinstance(data, (dict, list)) else json.dumps(data)
 
     def poll(self, devices: list[dict]) -> dict[str, float | str]:
+        return self._read(devices, True)
+
+    def peek(self, devices: list[dict]) -> dict[str, float | str]:
+        return self._read(devices, False)
+
+    def event_seq(self, device: dict) -> int | None:
+        topic = self._live_meta(device).get("state_topic") or ""
+        with self._lock:
+            return self._counts.get(topic) if topic else None
+
+    def _read(self, devices: list[dict], verbose: bool) -> dict[str, float | str]:
         values: dict[str, float | str] = {}
+        # peek() (moteur de scénarios, chaque seconde) ne journalise rien
+        log = journal.debug if verbose else (lambda *a: None)
         with self._lock:
             snapshot = dict(self._values)
         for d in devices:
@@ -282,23 +297,23 @@ class WesMqttConnector(Connector):
             meta = self._live_meta(d)
             topic = meta.get("state_topic") or ""
             if not topic:
-                journal.debug(self.name, f"'{d['name']}' : aucun topic d'état "
-                                         "déclaré par l'appareil (annonce sans "
-                                         "state_topic) — lecture impossible")
+                log(self.name, f"'{d['name']}' : aucun topic d'état "
+                               "déclaré par l'appareil (annonce sans "
+                               "state_topic) — lecture impossible")
                 continue
             payload = snapshot.get(topic)
             if payload is None:
                 # le poller journalise l'absence de réponse à sa cadence ;
                 # ici (appelé aussi par le rafraîchissement 10 s) : debug.
-                journal.debug(self.name, f"'{d['name']}' : rien reçu sur « {topic} » "
-                                         "depuis la connexion au broker (l'appareil "
-                                         "publie-t-il cet état, et en retained ?)")
+                log(self.name, f"'{d['name']}' : rien reçu sur « {topic} » "
+                               "depuis la connexion au broker (l'appareil "
+                               "publie-t-il cet état, et en retained ?)")
                 continue
             v = self._value_of(meta, payload)
             if v is None:
-                journal.debug(self.name, f"'{d['name']}' : "
-                                         f"« {meta.get('value_template', '')} » ne "
-                                         f"trouve rien dans la charge utile de « {topic} »")
+                log(self.name, f"'{d['name']}' : "
+                               f"« {meta.get('value_template', '')} » ne "
+                               f"trouve rien dans la charge utile de « {topic} »")
                 continue
             values[d["external_id"]] = v
         return values

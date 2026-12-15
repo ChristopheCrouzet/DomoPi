@@ -59,7 +59,8 @@ BACKGROUNDS_DIR = os.path.join(STATIC_DIR, "backgrounds")
 
 # Tables recopiées lors d'une restauration complète (ordre des dépendances).
 TABLES = ("users", "settings", "connectors", "scales", "devices", "measures",
-          "measures_daily", "pages", "widgets", "journal")
+          "measures_daily", "pages", "widgets", "journal", "scenarios",
+          "push_subs")
 
 # Périodicités des sauvegardes automatiques : code -> (libellé, unité, n)
 PERIODS = {
@@ -964,8 +965,13 @@ def _restore_full(snap: str) -> dict:
         conn.execute("PRAGMA foreign_keys=ON")
     db.init_db()                           # migrations + réglages par défaut
     # Les contrôleurs viennent de changer : instances en cache à reconstruire.
-    from . import poller                   # import tardif (poller importe backup)
+    from . import poller, scenarios        # import tardif (poller importe backup)
     poller.reset_instances()
+    try:                                   # archive antérieure : durées « table »
+        scenarios.migrate_table_durations()
+    except Exception as exc:
+        journal.error("scenarios", f"conversion des durées « table » impossible : {exc}")
+    scenarios.ENGINE.command("reload")     # scénarios de l'archive
     return counts
 
 

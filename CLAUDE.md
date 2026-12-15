@@ -36,6 +36,9 @@ domopi setup/
 │   ├── auth.py              PBKDF2 + cookie de session signé HMAC, rôles
 │   ├── journal.py           journal applicatif avec niveaux de verbosité
 │   ├── formula.py           moteur de formules des capteurs virtuels
+│   ├── scenarios.py         moteur de scénarios (validation + thread à la seconde)
+│   ├── scenario_templates.py modèles « alarme » et « recharge de voiture »
+│   ├── webpush.py           notifications Web Push (RFC 8291 + VAPID, sans pywebpush)
 │   ├── poller.py            boucle asyncio de collecte + rollup quotidien + purge journal hebdo
 │   └── connectors/
 │       ├── base.py          classe abstraite Connector
@@ -46,6 +49,8 @@ domopi setup/
 │       └── __init__.py      REGISTRY {type: classe}
 ├── static/                  frontend
 │   ├── index.html           visualiseur (SPA)
+│   ├── sw.js                service worker (push) — servi en /sw.js par main.py
+│   ├── app-icon-*.png       icône d'écran d'accueil (PNG 180/192/512, générée par IA le 15/12/2026)
 │   ├── admin.html           interface d'administration
 │   ├── css/app.css          thème unique « tableau électrique »
 │   ├── js/app.js            logique visualiseur
@@ -167,6 +172,8 @@ l'outillage Claude — cf. le `CLAUDE.md` racine) :
 | `backup_example.py` | cœur métier | `backup.py` **sans serveur** : archive et manifeste, rétention, planification (écrêtage des mois, rattrapage), restauration des icônes, fusion d'historique (appariement, non-écrasement), écrasement complet avec et sans conservation de l'historique, garde-fous (traversée de chemin, archive étrangère, réglages invalides) — 50 contrôles |
 | `backup_ftp_example.py` | export FTP | `ftp_upload`/`ftp_test` contre un **serveur FTP minimal en stdlib** (PASV et mode actif, anonyme, création du dossier distant, **serveur qui acquiesce au CWD sans changer de dossier**, canal de données coupé, transfert tronqué, dépôt vide de 0 octet, et **FTPS réel** sur certificat auto-signé : serveur exigeant la reprise de session TLS (avec contrôle négatif prouvant que le `ftplib` nu se fait bien refuser) et clôture TLS impolie — les deux pannes Freebox) — 44 contrôles |
 | `backup_api_example.py` | API + rôles | parcours HTTP complet sur le serveur de dév : réglages et leurs 400, sauvegarde et suivi du job, téléchargement, import (dont le refus sans session **avant** lecture du corps), restaurations, 409 de concurrence, suppression, refus 403 pour un lecteur — 49 contrôles, ré-entrant |
+| `scenario_example.py` | moteur de scénarios | `scenarios.py` **sans serveur, horloge simulée** : validation des définitions, les deux exemples de la spécification (alarme : désarmée sans sonnerie, délai d'armement, bip court puis continu, intrusion répétée, désarmement téléphone/télécommande ; recharge : planification 22 h, immédiate la nuit, durée = valeur du bouton, redémarrage pendant la charge, politiques ignorer/remplacer/file d'attente, plafond de sécurité), chaque type de déclencheur, conditions, durées, désactivation, échec de l'action de fin, boucle, routes HTTP et modèles conversion des anciennes durées « table » — 127 contrôles |
+| `webpush_example.py` | notifications push | `webpush.py` **sans serveur ni service push** : chiffrement contre les vecteurs de la RFC 8291, jeton VAPID, anti-SSRF, envoi contre un faux service (201/403/410) avec déchiffrement côté « téléphone », routes et rôles, branchement sur les scénarios — 42 contrôles. Complément `webpush_browser.py` : bout en bout réel avec Chrome + FCM (serveur requis, `--headed`) |
 | `zigbee_example.py` | connecteur Zigbee | `connectors/zigbee.py` **sans broker ni dongle** : un faux client MQTT rejoue ce que publie Zigbee2MQTT (annonces, états JSON, topics `bridge/…`) et capture les commandes — filtrage et nommage, lecture/pilotage par type d'appareil, appairage/renommage/retrait, non-régression WES, puis import et routes HTTP — 74 contrôles |
 
 ```powershell
@@ -182,6 +189,8 @@ $drv = "M:\Domotique\Domopi\.claude\skills\run-domopi\driver.py"
 & $py "$sk\backup_ftp_example.py" # export FTP contre un serveur FTP jetable
 & $py "$sk\backup_api_example.py" # API sauvegarde/restauration (serveur requis)
 & $py "$sk\zigbee_example.py"     # connecteur Zigbee, sans broker ni dongle
+& $py "$sk\scenario_example.py"   # moteur de scénarios, horloge simulée
+& $py "$sk\webpush_example.py"    # notifications push, sans serveur
 ```
 
 (`$sk` = `M:\Domotique\Domopi\.claude\skills\run-domopi`.)
@@ -262,7 +271,8 @@ des routes (login, settings, connectors, pages, icons), `query_series` sur
 
 Tables : `users`, `settings`, `connectors`, `scales` (échelles de pilotage),
 `devices`, `measures` (brut), `measures_daily` (archives), `pages`, `widgets`,
-`journal`. `measures` et
+`journal`, `scenarios`, `scenario_timers` (cf. « Scénarios »), `push_subs`
+(cf. « Notifications Web Push »). `measures` et
 `measures_daily` sont en `WITHOUT ROWID` (clé composite device+temps).
 
 ### Logique d'agrégation — `query_series(device_id, t_from, t_to, mode)`
@@ -714,6 +724,218 @@ graphes, rollup) fonctionne donc sans cas particulier.
   périphérique non pilotable**, plus seulement pour `kind === "sensor"` — sans
   quoi la tuile d'une sortie virtuelle non pilotable devenait inerte.
 
+## Scénarios (scenarios.py + scenario_templates.py)
+
+Livré le 15/12/2026 (spécification : `M:\Domotique\Domopi\spec-scenarios-domopi.md`, hors dépôt).
+Onglet « Scénarios » de l'admin. Un scénario = **déclencheurs** (arbre ET/OU)
+→ **condition** (arbre ET/OU, vide = vraie) → **actions** ordonnées. La
+définition est un JSON (`scenarios.definition`) **validé et normalisé** par
+`scenarios.validate()` à chaque écriture (400 explicite sinon) ; le moteur ne
+relit que des définitions canoniques. Tout y est paramètre, rien n'est codé
+en dur.
+
+Décisions structurantes :
+
+- **Pas de nouvelle notion de « variable »** : mode, état armé, demande
+  manuelle, sortie calculée sont des **sorties virtuelles** (capteur virtuel
+  sans formule). Elles ont déjà tuile, échelle, pilotage depuis le téléphone,
+  historique. Les cibles d'un calcul (`formula`) et d'un déclencheur `manual`
+  doivent en être (`_Checker.writable`). Les boutons de la recharge = une
+  sortie à **échelle à boutons** (aucune + un par niveau, valeur = durée),
+  pas un périphérique par niveau.
+- **Références par id** (périphériques, scénarios), pas par nom : robustes aux
+  renommages. Suppression d'un périphérique virtuel ou d'un scénario référencé
+  → 400 (`scenarios.dependents`, contrôle dans `delete_scenario`).
+- **Thread dédié** (`Engine.start()` au startup), pas asyncio : tour à la
+  seconde, réveil immédiat par `threading.Event` sur message MQTT
+  (`connectors.base.notify_change`, appelé par `wes_mqtt._on_message`), sur
+  `POST /api/devices/{id}/set` (désarmement depuis le téléphone) et après
+  toute écriture du moteur ; plancher de 50 ms entre deux tours. L'API ne
+  touche jamais l'état du moteur : elle écrit en base puis poste une commande
+  (`ENGINE.command("reload"|"run"|"stop")`) traitée au tour suivant ; l'état
+  publié (`ENGINE.status()`) est un instantané pris sous verrou.
+  `poller.get_instance` a désormais un verrou (trois threads l'appellent).
+- **Lecture des valeurs** : sorties virtuelles = `last_value` en base ;
+  connecteurs `live` (attribut de classe, vrai pour `wes_mqtt`/`zigbee`) =
+  `peek()` (le cache MQTT, **sans journaliser** — sinon le mode verbeux
+  écrirait chaque seconde) ; les autres (eedomus, Yamaha) via `poll()` au plus
+  toutes les `scenario_poll_s` (15 s). Le moteur **n'écrit pas** ces valeurs
+  en base (usure SD). `event_seq()` (compteur de messages par topic) distingue
+  deux appuis identiques d'une télécommande.
+- **Front et niveau** : chaque déclencheur rend `(fired, level)`. OU : un
+  membre tire. **ET : un membre tire et tous les autres sont à leur niveau.**
+  Tous les déclencheurs sont évalués à chaque tour, même désactivés (les
+  fronts restent à jour). **Aucun front au démarrage ni après modification**
+  d'un scénario : la première valeur lue (ou une valeur encore inconnue, MQTT
+  retenu pas reçu) n'est qu'un état initial. Le déclencheur `manual` tire
+  aussi si la valeur a changé depuis le tour précédent (`since`) — sinon une
+  demande remise à 0 par le scénario puis re-pressée dans la seconde serait
+  perdue.
+- **Durées = table `scenario_timers`** (pas un `sleep`) : action inverse +
+  échéance, persistées → survivent au redémarrage (échéance dépassée pendant
+  l'arrêt = exécutée à la reprise), échec retenté toutes les `RETRY_S` (60 s,
+  journal + notification au 1er échec), plafond `max_s` de l'action sinon
+  réglage `scenario_max_duration_s` (12 h). **Table volontairement hors des
+  sauvegardes** (`backup.TABLES` contient `scenarios` mais pas les échéances :
+  c'est un état). Échéances orphelines (scénario supprimé, restauration) →
+  exécutées au `reload`.
+- **Un périphérique tenu par la durée d'un autre scénario n'est pas relâché** :
+  l'action de fin d'un scénario est ignorée si un autre scénario a une
+  échéance en cours sur le même périphérique. Né du cas réel « 2e intrusion
+  pendant le bip continu » : la fin du bip court coupait la sirène du bip
+  continu. Le modèle d'alarme ajoute en plus « bip continu inactif » à la
+  condition de l'intrusion.
+- **« En cours »** = run actif (actions, pause, attente d'une durée `wait`) ou
+  échéance restante. **Arrêter** exécute immédiatement les actions inverses.
+  Un scénario lancé par un autre avance **dans le même tour** (8 passes au
+  plus). Politiques de redéclenchement : `ignore` (défaut — spec §6),
+  `restart` (arrêt avec inverses puis relance), `queue` (une demande en
+  attente, condition revérifiée à la fin). Options `hold` (condition de
+  maintien : arrêt dès qu'elle devient fausse) et `stop_on_disable`.
+- **Garde-fou de boucle** : > 10 démarrages en 5 s → scénario désactivé,
+  journal ERROR + notification.
+- **Notification** : toujours au journal (WARNING, source `notification`) ;
+  Web Push vers les appareils abonnés (cf. « Notifications Web Push ») ;
+  en plus HTTP POST vers `notify_url` (ntfy : corps = message, en-tête
+  `Title` encodé RFC 2047 s'il n'est pas ASCII, `Authorization: Bearer` si
+  `notify_token`), dans un thread jetable. `{Nom}` du message = valeur du
+  périphérique, `{scenario}` = nom du scénario.
+- **Tempo** : source = un périphérique désigné par les réglages
+  `tempo_today_device` / `tempo_tomorrow_device` (texte bleu/blanc/rouge,
+  blue/white/red, ou code EDF 1/2/3). Choix délibéré face au point ouvert de
+  la spec (passerelle MyAI ou XML du WES) : DomoPi reste agnostique ; il
+  suffira de désigner le capteur une fois la source retenue.
+- **Calendrier** en heure locale ; une plage qui franchit minuit est filtrée
+  sur le jour où elle a **commencé**. Une échéance horaire manquée pendant un
+  arrêt n'est pas rejouée (`prev_tick` repart de l'instant du démarrage).
+
+Modèles (`scenario_templates.py`, `POST /api/scenarios/template/{alarm|recharge}`) :
+une transaction crée sorties virtuelles + échelles puis les scénarios, validés
+comme les autres. **L'échelle du modèle est toujours associée à la sortie que
+le scénario lit** (15/12/2026, cas réel : l'utilisateur avait sa propre sortie
+« Recharge VE 22h », restée sans échelle pendant que le modèle en créait une
+autre) : le dialogue fait choisir la sortie virtuelle de demande / d'état armé
+(paramètres `demand` / `armed` ; vide = nouvelle sortie au nom par défaut, ou
+celle de ce nom si elle existe) et `_output` lui pose `scale_id` en
+**remplaçant** l'échelle précédente. Alarme (`_scale`) : une échelle « Alarme »
+déjà existante est gardée, complétée des boutons qui lui manquent. Alarme : « Bip continu » (hold sur « armée = 1 »), « Intrusion »
+(armée depuis `arm_delay_s` ET bip continu inactif → bip court `wait`, lance
+le bip continu, notifie), « Désarmement » (front descendant de l'armement →
+arrête les deux), « Télécommande » (séquence). Recharge : déclencheurs
+« demande » OU « 22:00 », condition « demande > 0 ET 22:00-06:00 », actions
+« prise on, durée = **valeur de la demande** (min), plafond » puis « demande
+← 0 » (la durée est lue **avant** la remise à zéro : l'ordre des actions
+compte).
+
+**Une donnée = un seul endroit** (règle de l'utilisateur, 15/12/2026). La
+recharge stockait d'abord les niveaux deux fois — boutons de l'échelle (10…80)
+et table niveau → durée du scénario — sans lien entre les deux : un niveau
+100 % ajouté à la table n'avait aucun bouton. Désormais **la valeur de chaque
+bouton est la durée en minutes, son libellé le niveau** (« 10 % ») ; le
+scénario lit la durée sur la sortie (mode de durée `device`, référence par
+id — pas `{Nom}` dans une formule, qu'un renommage casserait). Durées
+distinctes exigées (`check_levels`). `duration_scale` met l'échelle à jour sur
+place si seule la sortie concernée l'utilise, sinon en crée une autre
+(« Recharge voiture (2) ») sans toucher la tuile des autres. Contrepartie
+assumée : la valeur/l'historique de la sortie de demande sont des minutes.
+**Le mode de durée « table niveau → durée » est supprimé** (validateur : 400
+explicite ; moteur : durée incalculable ; éditeur : plus proposé) — il
+réintroduisait la double saisie. `scenarios.migrate_table_durations()`
+convertit les définitions qui l'utilisent encore, **au démarrage** (avant le
+moteur) et **après une restauration complète** : copie de la base
+`backups/avant-migration-table-*.db` d'abord ; la sortie lue reçoit une échelle
+« valeur = durée, libellé = niveau » (sur place si elle seule l'utilise,
+sinon « <échelle> - durées »), sa valeur courante est traduite, l'action passe
+en mode `device`. Non convertible (sortie non virtuelle, durées égales, valeur
+comparée/écrite ailleurs comme un niveau, deux tables différentes sur une même
+sortie) → scénario **désactivé** + journal ERROR ; le refus est mémorisé
+(réglage `scenario_table_refused`, id → définition) pour ne pas recommencer
+copie et message à chaque démarrage, sauf si la définition change.
+
+**Valeur envoyée par une action** (`scenarios.check_value`, 15/12/2026 —
+règle de l'utilisateur, née d'une prise Zigbee jamais allumée : une valeur
+autre que on/off part **telle quelle** sur le topic de commande — `wes_mqtt.
+set_value` — et l'appareil l'ignore **sans erreur**) :
+échelle à boutons seuls (barre masquée) → une valeur de bouton ; autre
+échelle → nombre entre `vmin` et `vmax` ; sans échelle → `on`/`off`
+(synonymes 1/0/marche/arrêt normalisés), sauf sortie virtuelle sans formule
+(variable libre). Appliquée à la valeur **et** à l'action de fin (`@prev`
+toujours permis), à l'enregistrement (400) **et** à l'envoi
+(`Engine.send`) : un scénario enregistré avant la règle échoue avec un
+message au journal et sur sa carte au lieu d'un ordre muet. Dans l'éditeur,
+`admin.js:valueCtl` propose le contrôle adapté (liste on/off, liste des
+boutons, nombre borné) et signale en rouge une valeur enregistrée devenue
+invalide ; changer de périphérique repart d'une valeur valide
+(`valueDefault`).
+
+Transactions des modèles en **`BEGIN IMMEDIATE`** : le thread du moteur écrit
+aussi, et en WAL une transaction différée qui a lu puis veut écrire échoue
+aussitôt (« database is locked », sans attendre le `timeout`) si une autre
+connexion a écrit entre-temps — vu par intermittence dans le banc de test.
+
+Interface (`admin.js`, bloc « scénarios ») : liste + état relu toutes les 2 s
+(onglet visible seulement), éditeur récursif où le modèle `W` est muté champ
+par champ et seuls les changements de structure re-rendent (`render()`
+conserve le défilement). `dialog()` retire la classe `wide` que l'éditeur
+pose sur `#dlg`. Les listes Tempo des réglages dépendent des périphériques :
+`fillScenarioSettings` est appelé par `loadSettings` **et** `loadDevices`
+(l'un ou l'autre arrive en dernier).
+
+Non vérifié sur matériel : détecteurs et télécommandes Zigbee réels (format des
+`action` de Zigbee2MQTT, et l'hypothèse qu'un message d'état ultérieur — pile,
+lien — ne republie pas la dernière `action`) ; envoi ntfy réel.
+
+## Notifications Web Push (webpush.py)
+
+Livré le 15/12/2026 pour l'**iPhone** (appli d'écran d'accueil, iOS ≥ 16.4) ;
+Android prévu (même code — reste à valider, cf.
+`M:\Domotique\Domopi\ROADMAP-webpush-android.md`, hors dépôt). Toute
+notification de scénario (`scenarios.notify`) part, en plus du journal et de
+ntfy, vers **tous les appareils abonnés** (`webpush.send_all_async`, thread
+jetable — le moteur n'attend pas).
+
+- **Sans pywebpush** : chiffrement `aes128gcm` (RFC 8291) et jeton VAPID ES256
+  (RFC 8292) écrits dans `webpush.py` sur la seule dépendance
+  `cryptography` (roue aarch64), envoi par `httpx`. `encrypt()` est vérifié
+  **à l'octet** contre l'annexe A de la RFC : ne pas y toucher sans relancer
+  `webpush_example.py`. Un seul enregistrement, message ≤ ~3,9 Ko.
+- **Clé VAPID** : générée au premier besoin, PEM dans le réglage
+  `webpush_vapid_private` — donc **dans les sauvegardes** (une restauration ne
+  casse pas les abonnements, qui sont liés à la clé publique). Filtrée de
+  `GET /api/settings`, absente de `SETTABLE`. `sub` du jeton = origine HTTPS du
+  site mémorisée à l'abonnement (`push_subs.origin`, en-tête `Origin`), sinon
+  `mailto:` ; `exp` = +12 h (Apple refuse > 24 h).
+- **Table `push_subs`** (un abonnement par appareil et par compte, `endpoint`
+  unique ; `ON DELETE CASCADE` sur l'utilisateur), sauvegardée. 404/410 du
+  service → ligne supprimée ; autre refus → `last_error`, affiché dans l'admin.
+- **Anti-SSRF** : un abonnement ne peut viser qu'un service push connu
+  (`PUSH_HOSTS` : Apple, Google, Mozilla, Microsoft) en HTTPS — sinon un
+  lecteur ferait poster le Pi vers le réseau local.
+- **Routes** : `GET /api/push/key` (clé publique + endpoints du compte),
+  `POST /api/push/subscribe|unsubscribe|test` (tout compte connecté, sur ses
+  propres abonnements ; `test` par `id` = admin), `GET /api/push/subs` et
+  `DELETE /api/push/subs/{id}` (admin, sans endpoint ni clés).
+- **Service worker servi à la racine** (`GET /sw.js`, `Cache-Control:
+  no-cache`) pour que sa portée couvre `/` ; il n'a qu'un rôle, afficher les
+  push (aucun cache hors ligne). Règle Safari : **chaque push doit afficher
+  une notification**, sinon iOS révoque l'abonnement — ne jamais envoyer de
+  push « silencieux ». `tag` = source (nom du scénario) + `renotify` : une
+  alerte répétée remplace la précédente en sonnant à nouveau.
+- **Manifeste** `GET /manifest.webmanifest` (titre = `site_title`,
+  `display: standalone`) + `apple-touch-icon` (PNG 180 px — iOS n'accepte
+  pas le SVG) dans `index.html`. PNG 180/192/512 px **fournis tels quels** (image générée par IA, recadrée
+  et redimensionnée) : plus aucun script ne les génère, les fichiers font foi.
+- **Interface** : cloche 🔔 du bandeau du visualiseur (`app.js:openPush`) —
+  états : non supporté (sur iPhone hors écran d'accueil : marche à suivre),
+  bloqué, inactif (nom + Activer), actif (Tester / Désactiver).
+  **`Notification.requestPermission()` doit être le premier `await` du
+  gestionnaire de clic** : iOS exige un geste utilisateur direct. Liste admin
+  dans l'onglet Scénarios, « Réglages des scénarios » (`admin.js:loadPushSubs`).
+- **Validé** : vecteurs RFC, faux service, et bout en bout réel Chrome + FCM
+  (`webpush_browser.py`). **Non validé** : la livraison Apple sur un iPhone
+  réel — c'est la première chose à vérifier en cas de souci (statut HTTP
+  du service dans `last_error` de l'admin, ex. `403 BadJwtToken`).
+
 ## Collecte (poller.py)
 
 `run_forever()` : boucle asyncio lancée au démarrage de l'app (`startup`).
@@ -959,6 +1181,14 @@ Le « double rendu » d'une page filtre les widgets par `layout`
   les reprendre. Pour tester sous Chrome :
   `Emulation.setSafeAreaInsetsOverride` par CDP (iPhone 14 : paysage 0/47/20/47,
   portrait supposé 59/0/34/0 — seul le paysage a été relevé sur l'appareil).
+- **Alignement des champs dans l'éditeur de scénarios** (15/12/2026) : `.row`
+  aligne ses champs **par le bas** (`align-items: end`), si bien qu'un texte
+  sous un champ (aide de `field(…, help)`, avertissement de `valueCtl`)
+  remontait ce champ au-dessus de ses voisins — cas signalé sur l'action
+  « Notification » (Titre plus bas que Message). Dans `.sc-item`, les lignes
+  sont alignées **par le haut** ; les cases à cocher (`.fix`) restent calées
+  en bas. Ne pas revenir à `end` dans l'éditeur ; ailleurs, préférer une
+  infobulle (`title`) à un texte d'aide sous un champ d'une ligne de champs.
 - **Niveau visuel de consigne** : tuile pilotable dont l'échelle affiche la
   barre → classe `.lvl` + variable `--lvl` (position min→max en %) : la tuile
   s'éclaircit depuis le bas (dégradé blanc ~10 % d'opacité). Rien pour les
@@ -1025,6 +1255,7 @@ Le « double rendu » d'une page filtre les widgets par `layout`
   DNS-01 est hors de portée sur un domaine fourni par le FAI).
 - ~~Zigbee~~ — fait le 12/11/2026 (connecteur `zigbee2mqtt`, cf. Connecteurs).
   Restent : thermostats Zigbee (`climate`), suppression d'un périphérique
-  retiré du réseau, déclenchement d'actions par une télécommande (DomoPi n'a
-  pas de moteur de scénarios : l'action n'est aujourd'hui qu'affichée).
+  retiré du réseau. (Le déclenchement d'actions par une télécommande passe
+  désormais par les scénarios : déclencheurs « valeur précise » et
+  « séquence ».)
 - Export CSV des séries, seuils/alertes sur mesures.

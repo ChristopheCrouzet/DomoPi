@@ -6,12 +6,17 @@
 <title>DomoPi</title>
 <link rel="stylesheet" href="/static/css/app.css">
 <link rel="icon" href="/static/icons/panneaux_solaires.svg">
+<!-- Appli d'écran d'accueil (indispensable aux notifications push sur iPhone) -->
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/app-icon-180.png">
+<meta name="theme-color" content="#12161c">
 </head>
 <body>
 <header id="banner" hidden>
   <span class="brand" id="brand">DomoPi</span>
   <nav id="root-nav"></nav>
   <button class="bbtn" id="btn-journal" title="Journal de l'application">Journal</button>
+  <button class="bbtn" id="btn-push" title="Notifications sur cet appareil" hidden>🔔</button>
   <button class="bbtn" id="btn-admin" title="Paramètres" hidden>Paramètres</button>
   <button class="bbtn" id="btn-logout">Logout</button>
 </header>
@@ -34,6 +39,8 @@
 <div class="page-bg" id="page-bg">
   <main id="main" hidden></main>
 </div>
+
+<dialog id="push-dlg"><div style="padding:1.1rem" id="push-body"></div></dialog>
 
 <dialog id="zoom-dlg">
   <div style="padding:1rem 1rem .7rem" id="zoom-body"></div>

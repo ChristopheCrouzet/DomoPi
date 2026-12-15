@@ -7,9 +7,32 @@ Un connecteur sait :
 """
 from __future__ import annotations
 
+# Abonnés aux changements d'état poussés par un contrôleur (message MQTT
+# reçu) : le moteur de scénarios s'y inscrit pour réagir sans attendre son
+# tour suivant. Appelés depuis le thread du client MQTT : ils doivent être
+# instantanés (le moteur se contente de lever un threading.Event).
+_change_hooks: list = []
+
+
+def on_change(fn):
+    if fn not in _change_hooks:
+        _change_hooks.append(fn)
+
+
+def notify_change():
+    for fn in _change_hooks:
+        try:
+            fn()
+        except Exception:
+            pass
+
 
 class Connector:
     type_name = "base"
+    # True si poll() ne fait que lire un cache local alimenté en continu
+    # (MQTT) : le moteur de scénarios le lit alors à chaque seconde via peek().
+    # False (HTTP : eedomus, Yamaha) : lu au plus toutes les scenario_poll_s.
+    live = False
 
     def __init__(self, connector_id: int, name: str, config: dict):
         self.id = connector_id
@@ -40,6 +63,17 @@ class Connector:
 
     def set_value(self, device: dict, value: str) -> bool:
         raise NotImplementedError
+
+    def peek(self, devices: list[dict]) -> dict[str, float | str]:
+        """Comme poll(), sans journaliser — appelé chaque seconde par le moteur
+        de scénarios pour les connecteurs `live`."""
+        return self.poll(devices)
+
+    def event_seq(self, device: dict) -> int | None:
+        """Numéro du dernier message reçu pour ce périphérique (None si le
+        connecteur n'en tient pas) : distingue deux appuis identiques d'une
+        télécommande, que la seule valeur ne sépare pas."""
+        return None
 
     def diagnose(self, device: dict) -> dict | None:
         """Éléments de diagnostic d'un périphérique, pour l'admin (facultatif).

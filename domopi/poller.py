@@ -10,27 +10,38 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import threading
 import time
 
 from . import backup, db, journal
 from .connectors import REGISTRY
 
 _instances: dict[int, object] = {}   # connector_id -> instance démarrée
+# get_instance est appelé par le collecteur, l'API et le moteur de scénarios
+# (trois threads) : sans verrou, deux appels simultanés après un changement de
+# configuration démarreraient deux clients MQTT au même client_id.
+_inst_lock = threading.RLock()
 
 
 def reset_instances():
     """Arrête et oublie les instances en cache (après restauration de la base :
     les contrôleurs et leurs configurations viennent de changer en bloc)."""
-    for inst in list(_instances.values()):
-        try:
-            inst.stop()
-        except Exception as exc:
-            journal.debug("poller", f"arrêt d'instance en erreur : {exc}")
-    _instances.clear()
+    with _inst_lock:
+        for inst in list(_instances.values()):
+            try:
+                inst.stop()
+            except Exception as exc:
+                journal.debug("poller", f"arrêt d'instance en erreur : {exc}")
+        _instances.clear()
 
 
 def get_instance(connector_id: int):
     """Instance (re)construite depuis la conf en base, démarrée si besoin."""
+    with _inst_lock:
+        return _get_instance(connector_id)
+
+
+def _get_instance(connector_id: int):
     row = db.get_conn().execute(
         "SELECT * FROM connectors WHERE id=? AND enabled=1", (connector_id,)).fetchone()
     if row is None:
