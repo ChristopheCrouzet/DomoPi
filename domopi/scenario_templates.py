@@ -140,6 +140,9 @@ def make_alarm(p: dict) -> list[int]:
     short_s = _num(p.get("short_s", 2), "Bip court (s)", 1, 60)
     long_min = _num(p.get("long_min", 5), "Bip continu (min)", 1, 60)
     delay_s = _num(p.get("arm_delay_s", 30), "Délai d'armement (s)", 0, 600)
+    # Délai d'entrée : silence entre le bip court et la sirène, le temps de
+    # désarmer depuis le téléphone (demande de l'utilisateur, 16/12/2026).
+    entry_s = _num(p.get("entry_s", 30), "Délai avant la sirène (s)", 0, 600)
     remote = _devices(conn, [p.get("remote")] if p.get("remote") else [], "Télécommande")
     steps = [s.strip() for s in str(p.get("steps") or "").replace("→", ",").split(",")
              if s.strip()]
@@ -165,14 +168,21 @@ def make_alarm(p: dict) -> list[int]:
                        "options": {"retrigger": "ignore", "hold": True}})
         actions = [
             {"type": "device", "device": siren, "value": "on", "inverse": "off",
-             "wait": True, "duration": {"mode": "fixed", "value": short_s, "unit": "s"}},
-            {"type": "scenario", "do": "start", "scenario": bip}]
+             "wait": True, "duration": {"mode": "fixed", "value": short_s, "unit": "s"}}]
+        # Notification avant le délai : c'est elle qui laisse le temps de
+        # désarmer depuis le téléphone. Le désarmement arrête ce scénario
+        # pendant la pause : la sirène ne part pas.
         if p.get("notify", True):
             actions.append({"type": "notify", "title": "Alarme",
                             "message": "Intrusion détectée !"})
+        if entry_s > 0:
+            actions.append({"type": "pause", "duration": {
+                "mode": "fixed", "value": entry_s, "unit": "s"}})
+        actions.append({"type": "scenario", "do": "start", "scenario": bip})
         intr = _add(conn, "Alarme - Intrusion",
-                    "Si l'alarme est armée (depuis le délai d'armement) : bip court "
-                    "puis bip continu. Désarmée, une intrusion ne fait rien.", {
+                    "Si l'alarme est armée (depuis le délai d'armement) : bip court, "
+                    "notification, délai pour désarmer, puis bip continu. Désarmée, "
+                    "une intrusion ne fait rien.", {
                         "triggers": {"op": "or", "items": [
                             {"type": "intrusion", "devices": dets}]},
                         "condition": {"op": "and", "items": [
