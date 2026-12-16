@@ -373,8 +373,69 @@ dialog { background: var(--panel); color: var(--txt); border: 1px solid var(--li
 .wes-help tr.crucial th, .wes-help tr.crucial td { color: var(--amber); }
 .wes-help .dot { display: inline-block; width: .8rem; height: .8rem;
   border-radius: 50%; vertical-align: -.08rem; }
-/* Fenêtre « Réseau Zigbee » : fil d'événements de l'appairage + appareils */
+/* Onglet « Zigbee » (zigbee.js) : fil d'événements, appareils, carte */
 .zg-events { margin: .5rem 0 0; font-size: .82rem; max-height: 9.5rem; overflow-y: auto; }
+.zg-events:empty { display: none; }
+#zg-track .diag-note { margin-bottom: .7rem; }
+#zg-head th[data-s] { cursor: pointer; user-select: none; white-space: nowrap; }
+#zg-head th[data-s]:hover { color: var(--txt); }
+#zg-head th .arrow { color: var(--amber); }
+.zg-table .zg-name { padding: .25rem .45rem; font-weight: 600; background: transparent;
+  border-color: transparent; }
+.zg-table .zg-name:hover { border-color: var(--line); }
+.zg-table .zg-name:focus { background: var(--bg); }
+.zg-table .zg-model { display: block; font-size: .78rem; padding: .1rem .45rem 0; }
+.zg-dot { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%;
+  margin-right: .3rem; vertical-align: .02rem; background: #6b7685; }
+.zg-dot.good { background: #58c470; } .zg-dot.mid { background: var(--warn); }
+.zg-dot.bad { background: var(--err); }
+.zg-map-bar > div { min-width: 170px; }
+.zg-map-bar label { margin-top: 0; }
+.zg-map-wrap { position: relative; margin-top: .7rem; height: min(62vh, 620px);
+  min-height: 320px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; overflow: hidden; }
+#zg-map { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+#zg-map .zg-nd { cursor: pointer; }
+#zg-map .zg-nd.sel circle, #zg-map .zg-nd.sel rect { stroke: #fff; stroke-width: 3; }
+#zg-map .zg-lbl { fill: var(--txt); font-size: 11px; paint-order: stroke;
+  stroke: var(--panel); stroke-width: 3px; pointer-events: none; }
+#zg-map .zg-lq { fill: var(--muted); font-size: 9px; font-family: var(--mono);
+  paint-order: stroke; stroke: var(--panel); stroke-width: 3px; pointer-events: none; }
+.zg-zoom { position: absolute; right: .5rem; top: .5rem; display: flex; gap: .25rem; }
+.zg-zoom .btn { min-width: 2rem; }
+.zg-map-empty { position: absolute; inset: 0; display: flex; align-items: center;
+  justify-content: center; text-align: center; padding: 2rem; color: var(--muted);
+  pointer-events: none; }
+.zg-map-empty:empty { display: none; }
+/* Voile du relevé : gris + cercle tournant pendant la mise à jour ; en cas
+   d'échec le gris reste, avec le message et « Réessayer ». */
+.zg-overlay { position: absolute; inset: 0; z-index: 2; display: flex;
+  flex-direction: column; align-items: center; justify-content: center; gap: .8rem;
+  background: rgba(18, 22, 28, .78); text-align: center; padding: 1rem; }
+.zg-overlay #zg-ov-msg { font-weight: 600; }
+.zg-overlay #zg-retry { display: none; }
+.zg-overlay.failed #zg-retry { display: inline-block; }
+.zg-overlay.failed #zg-ov-msg { color: var(--err); }
+.zg-spin { width: 46px; height: 46px; border-radius: 50%; border: 4px solid var(--line);
+  border-top-color: var(--amber); animation: zg-spin 1s linear infinite; }
+.zg-overlay.failed .zg-spin { display: none; }
+@keyframes zg-spin { to { transform: rotate(360deg); } }
+.zg-legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; font-size: .78rem;
+  color: var(--muted); margin: .45rem 0; }
+.zg-legend i { display: inline-block; vertical-align: -.1rem; margin-right: .3rem; }
+.zg-legend .lg-c { width: .8rem; height: .8rem; background: var(--amber); border-radius: 2px; }
+.zg-legend .lg-r { width: .8rem; height: .8rem; background: var(--copper); border-radius: 50%; }
+.zg-legend .lg-e { width: .6rem; height: .6rem; border: 2px solid #8fb4d8; border-radius: 50%; }
+.zg-legend .lg-l { width: 1.2rem; height: 2px; vertical-align: .2rem; }
+.zg-legend .lg-l.good { background: #58c470; } .zg-legend .lg-l.mid { background: var(--warn); }
+.zg-legend .lg-l.bad { background: var(--err); }
+.zg-legend .lg-p { width: 1.2rem; height: 3px; background: var(--muted); vertical-align: .2rem; }
+.zg-legend .lg-new { width: 1.2rem; border-top: 2px dashed #58c470; vertical-align: .2rem; }
+.zg-node { font-size: .88rem; margin-top: .4rem; }
+.zg-node > div { margin-top: .2rem; }
+.zg-node .zg-nb { margin-top: .4rem; max-width: 640px; }
+.zg-weak h3 { font-size: .9rem; color: var(--warn); margin: .9rem 0 .3rem; }
+.zg-weak ul { margin: 0; padding-left: 1.2rem; font-size: .85rem; }
 .zg-ev { border-left: 2px solid var(--line); padding: .1rem 0 .1rem .5rem; margin: .15rem 0; }
 .zg-ev.ok { border-color: #5cb85c; }
 .zg-ev.warn { border-color: var(--warn); color: var(--warn); }
@@ -390,7 +451,9 @@ dialog { background: var(--panel); color: var(--txt); border: 1px solid var(--li
     border-bottom: 1px solid var(--line); padding: .3rem 0; }
   .zg-table td { border: 0; padding: .1rem 0; }
   .zg-table td:first-child { flex: 1 1 100%; }
-  .zg-table .zg-st { flex: 1; }
+  .zg-table .zg-st { flex: 0 0 auto; padding-right: .9rem; }
+  .zg-table .zg-act { flex: 1; }
+  .zg-table thead { display: none; }
 }
 dialog::backdrop { background: rgba(0,0,0,.6); }
 dialog.wide { max-width: min(980px, 96vw); }

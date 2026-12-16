@@ -60,7 +60,7 @@ BACKGROUNDS_DIR = os.path.join(STATIC_DIR, "backgrounds")
 # Tables recopiées lors d'une restauration complète (ordre des dépendances).
 TABLES = ("users", "settings", "connectors", "scales", "devices", "measures",
           "measures_daily", "pages", "widgets", "journal", "scenarios",
-          "push_subs")
+          "push_subs", "zigbee_maps")
 
 # Périodicités des sauvegardes automatiques : code -> (libellé, unité, n)
 PERIODS = {

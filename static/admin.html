@@ -19,6 +19,7 @@
   <button class="tab" data-tab="pages">Pages de visualisation</button>
   <button class="tab" data-tab="devices">Périphériques</button>
   <button class="tab" data-tab="scenarios">Scénarios</button>
+  <button class="tab" data-tab="zigbee" id="tab-btn-zigbee" hidden>Zigbee</button>
   <button class="tab" data-tab="params">Paramètres</button>
   <button class="tab" data-tab="icons">Icônes et fonds de page</button>
   <button class="tab" data-tab="general">Réglages généraux et comptes</button>
@@ -168,6 +169,79 @@
       <input id="sc-poll" type="number" min="5" max="3600"></div>
     <div><label for="sc-maxdur" title="Plafond appliqué à toute durée d'action qui n'a pas le sien : coupure de sécurité (prise de recharge…).">Durée maximale d'une action (heures)</label>
       <input id="sc-maxdur" type="number" min="1" max="168" step="0.5"></div>
+  </div>
+  </section>
+
+  <section id="tab-zigbee" hidden>
+  <div class="row" style="align-items:center">
+    <div><h2>Réseau Zigbee</h2></div>
+    <div class="fix" id="zg-pick-wrap" hidden><select id="zg-pick" title="Réseau affiché"></select></div>
+  </div>
+  <p id="zg-none" class="muted" hidden>Aucun réseau Zigbee actif : ajoutez-en un dans
+    « Réglages généraux et comptes » → « Contrôleurs domotiques ».</p>
+  <div id="zg-main">
+    <p id="zg-state" class="muted">Lecture de l'état…</p>
+    <div id="zg-help"></div>
+    <div id="zg-track" hidden></div>
+    <div class="row" style="align-items:center">
+      <div class="fix"><button class="btn primary" id="zg-permit" disabled>Autoriser l'appairage</button></div>
+      <div id="zg-permit-info" class="muted" style="font-size:.85rem"></div>
+    </div>
+    <div id="zg-events" class="zg-events"></div>
+
+    <h2>Appareils <span id="zg-count" class="muted"></span></h2>
+    <div class="row"><div><input id="zg-search" type="text"
+      placeholder="Rechercher (nom, modèle, marque)…" autocomplete="off"></div></div>
+    <table class="zg-table">
+      <thead id="zg-head"><tr>
+        <th data-s="name">Appareil<span class="arrow"></span></th>
+        <th data-s="state">État<span class="arrow"></span></th>
+        <th data-s="role">Rôle<span class="arrow"></span></th>
+        <th data-s="lqi" title="Link Quality (LQI, 0-255) : note de qualité radio calculée par la puce, ni des dBm ni un rapport signal/bruit ; ici celle du dernier saut de son dernier message">Link Quality<span class="arrow"></span></th>
+        <th data-s="battery">Pile<span class="arrow"></span></th>
+        <th data-s="last_seen">Dernier contact<span class="arrow"></span></th>
+        <th></th></tr></thead>
+      <tbody id="zg-devices"></tbody>
+    </table>
+    <p class="muted" style="font-size:.82rem">Les nouveaux appareils sont importés
+      dans « Périphériques » dès leur identification. Renommer un appareil ici
+      (enregistré en quittant le champ ou par Entrée) renomme aussi ses
+      périphériques DomoPi — sauf ceux dont vous avez personnalisé le nom.</p>
+
+    <h2>Carte du maillage</h2>
+    <div class="row zg-map-bar">
+      <div class="fix"><button class="btn primary" id="zg-scan">Actualiser la carte</button></div>
+      <div><label for="zg-map-sel">Relevé affiché</label><select id="zg-map-sel"></select></div>
+      <div><label for="zg-map-cmp">Comparer avec</label><select id="zg-map-cmp"></select></div>
+      <div class="fix"><label><input type="checkbox" id="zg-parents" style="width:auto">
+        Parents seulement</label></div>
+    </div>
+    <div class="zg-map-wrap">
+      <svg id="zg-map"></svg>
+      <div class="zg-zoom">
+        <button class="btn sm" id="zg-zin" title="Zoom avant">+</button>
+        <button class="btn sm" id="zg-zout" title="Zoom arrière">−</button>
+        <button class="btn sm" id="zg-fit" title="Tout afficher">⤢</button>
+      </div>
+      <div id="zg-map-empty" class="zg-map-empty"></div>
+      <div id="zg-overlay" class="zg-overlay" hidden>
+        <div class="zg-spin"></div>
+        <div id="zg-ov-msg"></div>
+        <button class="btn sm" id="zg-retry">Réessayer</button>
+      </div>
+    </div>
+    <div class="zg-legend">
+      <span><i class="lg-c"></i>coordinateur</span>
+      <span><i class="lg-r"></i>routeur</span>
+      <span><i class="lg-e"></i>terminal (pile ou non-relais)</span>
+      <span><i class="lg-l good"></i>Link Quality ≥ 150</span>
+      <span><i class="lg-l mid"></i>80-149</span>
+      <span><i class="lg-l bad"></i>&lt; 80</span>
+      <span><i class="lg-p"></i>trait épais = parent ↔ enfant</span>
+      <span class="zg-cmp-only"><i class="lg-new"></i>tirets longs = nouveau, courts = disparu</span>
+    </div>
+    <div id="zg-node" class="zg-node"></div>
+    <div id="zg-weak" class="zg-weak"></div>
   </div>
   </section>
 
@@ -347,6 +421,7 @@
 <dialog id="zoom-dlg"><div style="padding:1rem 1rem .7rem" id="zoom-body"></div></dialog>
 <script src="/static/js/charts.js"></script>
 <script src="/static/js/tile.js"></script>
+<script src="/static/js/zigbee.js"></script>
 <script src="/static/js/admin.js"></script>
 </body>
 </html>

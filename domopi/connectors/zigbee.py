@@ -17,8 +17,10 @@ différences près.
      intensité 0-100 %), « Lampe - Blanc » (température de couleur en kelvins)
      et « Lampe - Teinte » (0-360°), selon ce qu'elle sait faire.
   3. Le **réseau** se gère par les topics `zigbee2mqtt/bridge/...` : état de
-     la passerelle, appairage (`permit_join`), liste des appareils, renommage,
-     retrait. L'admin s'en sert pour la fenêtre « Réseau Zigbee ».
+     la passerelle, appairage (`permit_join`), liste des appareils, renommage
+     (propagé aux périphériques DomoPi de l'appareil), retrait, relevé de la
+     carte du maillage (`networkmap`, conservé en base). L'admin s'en sert
+     pour l'onglet « Zigbee ».
 
 Config attendue : {"host": "127.0.0.1", "port": 1883,
                    "username": "zigbee2mqtt", "password": "...",
@@ -34,7 +36,7 @@ import time
 from collections import deque
 
 from .wes_mqtt import WesMqttConnector
-from .. import journal
+from .. import db, journal
 
 # Composants HA repris. Le reste (update, select, number, button, climate...)
 # est du paramétrage d'appareil ou n'a pas d'équivalent scalaire dans DomoPi.
@@ -59,6 +61,8 @@ HUE_STOPS = [(0, "Rouge"), (30, "Orange"), (55, "Jaune"), (120, "Vert"),
              (180, "Cyan"), (240, "Bleu"), (275, "Violet"), (320, "Rose")]
 
 PERMIT_MAX_S = 254          # plafond imposé par la norme Zigbee
+SCAN_TIMEOUT_S = 300        # au-delà, un relevé de carte est déclaré échoué
+MAPS_KEEP = 30              # relevés de carte conservés par réseau
 NAME_RE = re.compile(r"^[^/+#\x00-\x1f]{1,60}$")   # nom d'appareil = segment de topic
 
 
@@ -93,6 +97,54 @@ def xy_to_hue(x: float, y: float) -> int | None:
     return round(colorsys.rgb_to_hsv(r / m, g / m, b / m)[0] * 360) % 360
 
 
+def _epoch(v) -> int | None:
+    """Horodatage `last_seen` de Zigbee2MQTT (epoch ms ou ISO 8601) en epoch s."""
+    if isinstance(v, (int, float)) and v > 0:
+        return int(v / 1000) if v > 1e11 else int(v)
+    if isinstance(v, str) and v:
+        from datetime import datetime
+        try:
+            return int(datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            return None
+    return None
+
+
+def compact_map(value: dict) -> dict:
+    """Réduit la réponse `networkmap` (format raw) de Zigbee2MQTT à l'utile.
+
+    Nœuds : {ieee, name, type (Coordinator/Router/EndDevice), model, vendor,
+    last_seen, failed}. Liens : {s, t, lqi, depth, rel} où `t` est l'appareil
+    interrogé (routeur ou coordinateur) et `s` un voisin de sa table ; `rel`
+    est la relation vue de `t` (0 = s est son parent, 1 = s est son enfant,
+    2 = frère, 3 = aucune, 4 = ancien enfant).
+    """
+    nodes = []
+    for n in value.get("nodes") or []:
+        df = n.get("definition") or {}
+        nodes.append({
+            "ieee": n.get("ieeeAddr", ""),
+            "name": n.get("friendlyName") or n.get("ieeeAddr", ""),
+            "type": n.get("type", ""),
+            "model": df.get("model") or n.get("modelID") or "",
+            "vendor": df.get("vendor") or n.get("manufacturerName") or "",
+            "last_seen": _epoch(n.get("lastSeen")),
+            "failed": [str(f) for f in n.get("failed") or []],
+        })
+    links = []
+    for ln in value.get("links") or []:
+        src = (ln.get("source") or {}).get("ieeeAddr") or ln.get("sourceIeeeAddr")
+        tgt = (ln.get("target") or {}).get("ieeeAddr") or ln.get("targetIeeeAddr")
+        if not src or not tgt or src == tgt:
+            continue
+        lqi = ln.get("lqi", ln.get("linkquality"))
+        links.append({"s": src, "t": tgt,
+                      "lqi": int(lqi) if isinstance(lqi, (int, float)) else None,
+                      "depth": ln.get("depth"),
+                      "rel": ln.get("relationship")})
+    return {"nodes": nodes, "links": links}
+
+
 class ZigbeeConnector(WesMqttConnector):
     type_name = "zigbee2mqtt"
 
@@ -103,11 +155,16 @@ class ZigbeeConnector(WesMqttConnector):
         self._bridge_info: dict = {}
         self._z_devices: list[dict] = []         # appareils du réseau (allégés)
         self._events: deque = deque(maxlen=40)   # fil d'événements du réseau
+        self._renames: dict[str, str] = {}       # nouveau nom -> ieee (demandes en cours)
+        # Relevé de la carte : idle | running | ok | failed (+ début, erreur).
+        self._scan: dict = {"state": "idle", "started": 0, "error": "", "map_id": None}
 
     # ------------------------------------------------------ passerelle
     def _on_connected(self, client):
         client.subscribe([(f"{self._bt}/bridge/{t}", 0) for t in
-                          ("state", "info", "devices", "event", "response/#")])
+                          ("state", "info", "devices", "event", "response/#")]
+                         # disponibilité par appareil (si activée dans Z2M)
+                         + [(f"{self._bt}/+/availability", 0)])
 
     def _on_message(self, client, userdata, msg):
         prefix = self._bt + "/bridge/"
@@ -144,6 +201,7 @@ class ZigbeeConnector(WesMqttConnector):
                 "permit_join_end": data.get("permit_join_end") or 0,   # epoch ms
                 "coordinator": (data.get("coordinator") or {}).get("type", ""),
                 "channel": (data.get("network") or {}).get("channel", ""),
+                **self._tracking(data.get("config") or {}),
             }
         elif sub == "devices" and isinstance(data, list):
             devs = []
@@ -188,13 +246,25 @@ class ZigbeeConnector(WesMqttConnector):
                                 "l'appareil du dongle et recommencez l'appairage", "error")
             elif kind == "device_leave":
                 self._event(f"{who} : a quitté le réseau", "warn")
+        elif sub == "response/networkmap" and isinstance(data, dict):
+            self._map_received(data)
         elif sub.startswith("response/") and isinstance(data, dict):
             if data.get("status") == "error":
                 self._event(f"Zigbee2MQTT a refusé « {sub[9:]} » : "
                             f"{data.get('error', 'erreur inconnue')}", "error")
             elif sub == "response/device/rename":
                 r = data.get("data") or {}
-                self._event(f"renommé : {r.get('from')} → {r.get('to')}", "ok")
+                n = self._propagate_rename(str(r.get("from") or ""), str(r.get("to") or ""))
+                self._event(f"renommé : {r.get('from')} → {r.get('to')}"
+                            + (f" ({n} périphérique{'s' if n > 1 else ''} DomoPi "
+                               f"renommé{'s' if n > 1 else ''})" if n else ""), "ok")
+            elif sub == "response/options":
+                if (data.get("data") or {}).get("restart_required"):
+                    self._event("suivi activé — redémarrage de Zigbee2MQTT pour "
+                                "l'appliquer (une vingtaine de secondes)…", "ok")
+                    self._request("restart", {})
+                else:
+                    self._event("suivi des appareils activé", "ok")
             elif sub == "response/device/remove":
                 self._event(f"retiré du réseau : {(data.get('data') or {}).get('id')}", "ok")
 
@@ -229,8 +299,155 @@ class ZigbeeConnector(WesMqttConnector):
         if taken:
             self.last_error = f"le nom « {new_name} » est déjà pris sur ce réseau"
             return False
+        with self._lock:
+            self._renames[new_name] = ieee
         return self._request("device/rename", {"from": ieee, "to": new_name,
                                                "homeassistant_rename": True})
+
+    def _propagate_rename(self, old: str, new: str) -> int:
+        """Renomme les périphériques DomoPi d'un appareil qui vient d'être
+        renommé dans Zigbee2MQTT : « <ancien> - Température » devient
+        « <nouveau> - Température », la pièce suit. Un nom personnalisé à la
+        main (qui ne commence plus par l'ancien nom) est laissé tel quel.
+        Renvoie le nombre de périphériques renommés."""
+        if not old or not new or old == new:
+            return 0
+        with self._lock:
+            ieee = self._renames.pop(new, "")
+            if not ieee:      # renommage demandé par un autre client MQTT
+                ieee = next((d["ieee"] for d in self._z_devices
+                             if d["name"] in (old, new)), "")
+        if not ieee:
+            return 0
+        conn = db.get_conn()
+        n = 0
+        for row in conn.execute("SELECT id, name, room, meta FROM devices "
+                                "WHERE connector_id=?", (self.id,)).fetchall():
+            try:
+                if json.loads(row["meta"] or "{}").get("ieee") != ieee:
+                    continue
+            except ValueError:
+                continue
+            name, room = row["name"], row["room"]
+            if name == old:
+                name = new
+            elif name.startswith(old + " - "):
+                name = new + name[len(old):]
+            if room == old:
+                room = new
+            if (name, room) != (row["name"], row["room"]):
+                conn.execute("UPDATE devices SET name=?, room=? WHERE id=?",
+                             (name, room, row["id"]))
+                n += name != row["name"]
+        conn.commit()
+        if n:
+            journal.info(self.name, f"« {old} » renommé « {new} » : "
+                                    f"{n} périphérique(s) DomoPi suivent")
+        return n
+
+    # ------------------------------------------------------ suivi des appareils
+    @staticmethod
+    def _tracking(config: dict) -> dict:
+        """Options de Zigbee2MQTT utiles à l'onglet : horodatage du dernier
+        message (`advanced.last_seen`) et suivi de disponibilité."""
+        last_seen = str((config.get("advanced") or {}).get("last_seen") or "disable")
+        av = config.get("availability")
+        avail = bool(av.get("enabled")) if isinstance(av, dict) else bool(av)
+        return {"last_seen": last_seen != "disable", "availability": avail}
+
+    def enable_tracking(self) -> bool:
+        """Active `last_seen` et la disponibilité dans Zigbee2MQTT (persisté
+        par lui dans sa configuration ; redémarrage lancé si nécessaire, cf.
+        la réponse `response/options`)."""
+        ok = self._request("options", {"options": {
+            "advanced": {"last_seen": "epoch"},
+            "availability": {"enabled": True}}})
+        if ok:
+            journal.info(self.name, "activation du suivi des appareils "
+                                    "(dernier contact, disponibilité)")
+        return ok
+
+    def _device_live(self, name: str) -> dict:
+        """Qualité du lien, pile, dernier contact et disponibilité d'un
+        appareil, lus dans ses derniers messages d'état (verrou tenu)."""
+        out: dict = {"lqi": None, "battery": None, "last_seen": None, "online": None}
+        raw = self._values.get(f"{self._bt}/{name}")
+        if raw:
+            try:
+                st = json.loads(raw)
+            except ValueError:
+                st = None
+            if isinstance(st, dict):
+                if isinstance(st.get("linkquality"), (int, float)):
+                    out["lqi"] = int(st["linkquality"])
+                if isinstance(st.get("battery"), (int, float)):
+                    out["battery"] = round(st["battery"])
+                out["last_seen"] = _epoch(st.get("last_seen"))
+        av = self._values.get(f"{self._bt}/{name}/availability")
+        if av:
+            try:
+                av = json.loads(av)
+            except ValueError:
+                pass
+            state = av.get("state") if isinstance(av, dict) else av
+            out["online"] = str(state).strip().lower() == "online"
+        return out
+
+    # ------------------------------------------------------ carte du réseau
+    def start_networkmap(self) -> bool:
+        """Lance un relevé du maillage. Long (de quelques secondes à plusieurs
+        minutes) et chargeant pour le réseau radio : un seul à la fois, à la
+        demande. Le résultat arrive sur `response/networkmap`."""
+        with self._lock:
+            if self._scan["state"] == "running" and \
+                    time.time() - self._scan["started"] < SCAN_TIMEOUT_S:
+                return True              # déjà en cours : on attend celui-là
+        if not self._request("networkmap", {"type": "raw", "routes": False}):
+            with self._lock:
+                self._scan = {"state": "failed", "started": int(time.time()),
+                              "error": self.last_error, "map_id": None}
+            return False
+        with self._lock:
+            self._scan = {"state": "running", "started": int(time.time()),
+                          "error": "", "map_id": None}
+        journal.info(self.name, "relevé de la carte du réseau Zigbee lancé")
+        return True
+
+    def scan_state(self) -> dict:
+        with self._lock:
+            sc = dict(self._scan)
+        if sc["state"] == "running" and time.time() - sc["started"] > SCAN_TIMEOUT_S:
+            sc = {"state": "failed", "started": sc["started"], "map_id": None,
+                  "error": f"Zigbee2MQTT n'a pas répondu en {SCAN_TIMEOUT_S // 60} min"}
+            with self._lock:
+                self._scan = sc
+            journal.warning(self.name, "relevé de la carte Zigbee : délai dépassé")
+        return sc
+
+    def _map_received(self, data: dict):
+        if data.get("status") == "error":
+            err = str(data.get("error") or "erreur inconnue")
+            with self._lock:
+                self._scan = {"state": "failed", "started": self._scan["started"],
+                              "error": f"Zigbee2MQTT : {err}", "map_id": None}
+            journal.warning(self.name, f"relevé de la carte Zigbee refusé : {err}")
+            return
+        value = (data.get("data") or {}).get("value")
+        if not isinstance(value, dict):
+            return                       # autre format (graphviz...) : pas pour nous
+        compact = compact_map(value)
+        conn = db.get_conn()
+        mid = conn.execute("INSERT INTO zigbee_maps(connector_id, ts, data) VALUES(?,?,?)",
+                           (self.id, int(time.time()), json.dumps(compact))).lastrowid
+        conn.execute("DELETE FROM zigbee_maps WHERE connector_id=? AND id NOT IN "
+                     "(SELECT id FROM zigbee_maps WHERE connector_id=? "
+                     "ORDER BY ts DESC, id DESC LIMIT ?)", (self.id, self.id, MAPS_KEEP))
+        conn.commit()
+        with self._lock:
+            self._scan = {"state": "ok", "started": self._scan["started"],
+                          "error": "", "map_id": mid}
+        journal.info(self.name, f"carte du réseau Zigbee relevée : "
+                                f"{len(compact['nodes'])} nœuds, {len(compact['links'])} liens")
 
     def remove_device(self, ieee: str, force: bool = False) -> bool:
         return self._request("device/remove", {"id": ieee, "force": bool(force)})
@@ -243,7 +460,8 @@ class ZigbeeConnector(WesMqttConnector):
             end = float(info.get("permit_join_end") or 0) / 1000
             left = max(0, int(end - time.time())) if end else PERMIT_MAX_S
         with self._lock:
-            devices = sorted(self._z_devices, key=lambda d: d["name"].lower())
+            devices = [d | self._device_live(d["name"]) for d in
+                       sorted(self._z_devices, key=lambda d: d["name"].lower())]
             events = list(self._events)
             entities: dict[str, int] = {}
             for desc in self._discovered.values():
@@ -257,8 +475,11 @@ class ZigbeeConnector(WesMqttConnector):
             "channel": info.get("channel", ""),
             "permit_join": bool(info.get("permit_join")) and left > 0,
             "permit_left_s": left,
+            "last_seen_enabled": bool(info.get("last_seen")),
+            "availability_enabled": bool(info.get("availability")),
             "devices": [d | {"entities": entities.get(d["ieee"], 0)} for d in devices],
             "events": events,
+            "scan": self.scan_state(),
         }
 
     # ------------------------------------------------------ annonces

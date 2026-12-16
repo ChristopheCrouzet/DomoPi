@@ -57,6 +57,7 @@ domopi setup/
 │   ├── js/charts.js         renderChart() — SVG min/moy/max, sans dépendance
 │   ├── js/tile.js           tuiles + réglage sur échelle + graphe (partagés)
 │   ├── js/admin.js          logique admin
+│   ├── js/zigbee.js         onglet « Zigbee » de l'admin (réseau, appareils, carte)
 │   ├── icons/               36 icônes SVG générées + uploads utilisateur
 │   └── backgrounds/         fonds de page (uploads)
 ├── tools/
@@ -175,9 +176,9 @@ l'outillage Claude — cf. le `CLAUDE.md` racine) :
 | `backup_example.py` | cœur métier | `backup.py` **sans serveur** : archive et manifeste, rétention, planification (écrêtage des mois, rattrapage), restauration des icônes, fusion d'historique (appariement, non-écrasement), écrasement complet avec et sans conservation de l'historique, garde-fous (traversée de chemin, archive étrangère, réglages invalides) — 50 contrôles |
 | `backup_ftp_example.py` | export FTP | `ftp_upload`/`ftp_test` contre un **serveur FTP minimal en stdlib** (PASV et mode actif, anonyme, création du dossier distant, **serveur qui acquiesce au CWD sans changer de dossier**, canal de données coupé, transfert tronqué, dépôt vide de 0 octet, et **FTPS réel** sur certificat auto-signé : serveur exigeant la reprise de session TLS (avec contrôle négatif prouvant que le `ftplib` nu se fait bien refuser) et clôture TLS impolie — les deux pannes Freebox) — 44 contrôles |
 | `backup_api_example.py` | API + rôles | parcours HTTP complet sur le serveur de dév : réglages et leurs 400, sauvegarde et suivi du job, téléchargement, import (dont le refus sans session **avant** lecture du corps), restaurations, 409 de concurrence, suppression, refus 403 pour un lecteur — 49 contrôles, ré-entrant |
-| `scenario_example.py` | moteur de scénarios | `scenarios.py` **sans serveur, horloge simulée** : validation des définitions, les deux exemples de la spécification (alarme : désarmée sans sonnerie, délai d'armement, bip court puis continu, intrusion répétée, désarmement téléphone/télécommande ; recharge : planification 22 h, immédiate la nuit, durée = valeur du bouton, redémarrage pendant la charge, politiques ignorer/remplacer/file d'attente, plafond de sécurité), chaque type de déclencheur, conditions, durées, désactivation, échec de l'action de fin, boucle, routes HTTP et modèles conversion des anciennes durées « table » — 127 contrôles |
+| `scenario_example.py` | moteur de scénarios | `scenarios.py` **sans serveur, horloge simulée** : validation des définitions, les deux exemples de la spécification (alarme : désarmée sans sonnerie, délai d'armement, bip court puis continu, intrusion répétée, désarmement téléphone/télécommande ; recharge : planification 22 h, immédiate la nuit, durée = valeur du bouton, redémarrage pendant la charge, politiques ignorer/remplacer/file d'attente, plafond de sécurité), chaque type de déclencheur, conditions, durées, désactivation, échec de l'action de fin, boucle, routes HTTP et modèles (dont le délai avant la sirène), conversion des anciennes durées « table » — 131 contrôles |
 | `webpush_example.py` | notifications push | `webpush.py` **sans serveur ni service push** : chiffrement contre les vecteurs de la RFC 8291, jeton VAPID, anti-SSRF, envoi contre un faux service (201/403/410) avec déchiffrement côté « téléphone », routes et rôles, branchement sur les scénarios — 42 contrôles. Complément `webpush_browser.py` : bout en bout réel avec Chrome + FCM (serveur requis, `--headed`) |
-| `zigbee_example.py` | connecteur Zigbee | `connectors/zigbee.py` **sans broker ni dongle** : un faux client MQTT rejoue ce que publie Zigbee2MQTT (annonces, états JSON, topics `bridge/…`) et capture les commandes — filtrage et nommage, lecture/pilotage par type d'appareil, appairage/renommage/retrait, non-régression WES, puis import et routes HTTP — 74 contrôles |
+| `zigbee_example.py` | connecteur Zigbee | `connectors/zigbee.py` **sans broker ni dongle** : un faux client MQTT rejoue ce que publie Zigbee2MQTT (annonces, états JSON, topics `bridge/…`) et capture les commandes — filtrage et nommage, lecture/pilotage par type d'appareil, appairage/renommage/retrait, non-régression WES, import et routes HTTP, puis onglet Zigbee : import automatique, renommage propagé, lien/pile/dernier contact/disponibilité, activation du suivi, relevés de carte (succès, refus, délai, plafond) — 105 contrôles |
 
 ```powershell
 $py  = "M:\Domotique\Domopi\domopi setup\venv\Scripts\python.exe"
@@ -275,7 +276,8 @@ des routes (login, settings, connectors, pages, icons), `query_series` sur
 Tables : `users`, `settings`, `connectors`, `scales` (échelles de pilotage),
 `devices`, `measures` (brut), `measures_daily` (archives), `pages`, `widgets`,
 `journal`, `scenarios`, `scenario_timers` (cf. « Scénarios »), `push_subs`
-(cf. « Notifications Web Push »). `measures` et
+(cf. « Notifications Web Push »), `zigbee_maps` (relevés de la carte du
+maillage Zigbee, cf. Connecteurs). `measures` et
 `measures_daily` sont en `WITHOUT ROWID` (clé composite device+temps).
 
 ### Logique d'agrégation — `query_series(device_id, t_from, t_to, mode)`
@@ -822,8 +824,11 @@ autre) : le dialogue fait choisir la sortie virtuelle de demande / d'état armé
 celle de ce nom si elle existe) et `_output` lui pose `scale_id` en
 **remplaçant** l'échelle précédente. Alarme (`_scale`) : une échelle « Alarme »
 déjà existante est gardée, complétée des boutons qui lui manquent. Alarme : « Bip continu » (hold sur « armée = 1 »), « Intrusion »
-(armée depuis `arm_delay_s` ET bip continu inactif → bip court `wait`, lance
-le bip continu, notifie), « Désarmement » (front descendant de l'armement →
+(armée depuis `arm_delay_s` ET bip continu inactif → bip court `wait`,
+notifie, **pause `entry_s`** — délai d'entrée, 30 s par défaut, demandé par
+l'utilisateur le 16/12/2026 pour laisser le temps de désarmer depuis le
+téléphone ; le désarmement arrête l'intrusion pendant la pause — puis lance
+le bip continu), « Désarmement » (front descendant de l'armement →
 arrête les deux), « Télécommande » (séquence). Recharge : déclencheurs
 « demande » OU « 22:00 », condition « demande > 0 ET 22:00-06:00 », actions
 « prise on, durée = **valeur de la demande** (min), plafond » puis « demande
@@ -1051,8 +1056,8 @@ config dans `static/js/admin.js:CONN_FIELDS` / `CONN_DEFAULTS`.
   - **Nom** = « appareil - grandeur » : Zigbee2MQTT publie `name: null` pour
     l'entité principale et retire le nom quand `device_class` est posé. La
     grandeur vient du dernier segment du topic d'annonce, traduite par
-    `LABELS`. Le nom n'étant jamais écrasé à la re-découverte, il faut
-    **renommer l'appareil avant l'import** (la fenêtre le dit).
+    `LABELS`. Le nom n'est jamais écrasé à la re-découverte ; c'est le
+    **renommage** qui le fait suivre (`_propagate_rename`, ci-dessous).
   - **Ampoules en `schema: json`** : pas de `value_template`, état et commande
     en JSON. Valeur = 0 si éteinte, sinon intensité ramenée à 1-100 (jamais 0
     allumée). Périphériques dérivés `<uid>#color_temp` (kelvins ; Zigbee compte
@@ -1066,13 +1071,64 @@ config dans `static/js/admin.js:CONN_FIELDS` / `CONN_DEFAULTS`.
     seuls mots d'état) ; **volets** : `{"position": n}`, un nombre brut y
     serait rejeté.
   - **Réseau** : topics `zigbee2mqtt/bridge/{state,info,devices,event,
-    response/#}` → `network_status()`, `permit_join()` (plafond 254 s),
-    `rename_device()`, `remove_device()`, exposés par `GET /api/connectors/
-    {id}/zigbee` et `POST …/zigbee/{permit|rename|remove}` (admin). Les
-    réponses de Zigbee2MQTT sont **asynchrones** : elles arrivent dans le fil
-    d'événements, que la fenêtre « Réseau Zigbee » (`admin.js:openZigbee`)
-    relit toutes les 2 s ; à la fermeture elle referme l'appairage et lance la
-    découverte.
+    response/#}` (+ `zigbee2mqtt/+/availability`) → `network_status()`,
+    `permit_join()` (plafond 254 s), `rename_device()`, `remove_device()`,
+    `start_networkmap()`, `enable_tracking()`, exposés par `GET /api/
+    connectors/{id}/zigbee` et `POST …/zigbee/{permit|rename|remove|
+    networkmap|tracking}` (admin). Les réponses de Zigbee2MQTT sont
+    **asynchrones** : elles arrivent dans le fil d'événements ou l'état du
+    relevé, que l'onglet relit toutes les 2 s.
+  - **Onglet « Zigbee »** (16/12/2026, `static/js/zigbee.js`, exposé en
+    `window.DomoZigbee` et configuré par `admin.js` ; remplace la fenêtre
+    « Réseau Zigbee », dont le bouton mène désormais à l'onglet). Masqué sans
+    connecteur zigbee2mqtt actif ; sélecteur de réseau s'il y en a plusieurs
+    (dernier choisi : `localStorage` `domopi_zigbee_net`). Décisions de
+    l'utilisateur :
+    - **Import automatique** : `GET …/zigbee` importe au passage les
+      entités annoncées absentes de la base (`main.py:_zigbee_import_new`,
+      même routine `_upsert_devices` que la découverte) et renvoie
+      `imported`. Plus de « Fermer et importer ».
+    - **Renommage propagé** (pas de nom à retaper) : sur
+      `response/device/rename` réussie, `_propagate_rename` renomme en base
+      les périphériques **du même ieee** (`meta.ieee`) dont le nom est
+      l'ancien nom ou commence par « ancien - » ; la pièce suit. Un nom
+      personnalisé à la main est laissé tel quel. Ieee retrouvé par la
+      demande en cours (`_renames`) ou, pour un renommage venu d'un autre
+      client MQTT, par le nom dans `bridge/devices`. Côté écran, renommage
+      sur place (`change`, Entrée, Échap annule) ; la relecture périodique
+      ne re-rend pas le tableau pendant la saisie.
+    - **Rôle ≠ alimentation** : l'ancienne fenêtre affichait « sur secteur
+      (relais) » pour tout routeur et « sur pile » sinon — faux pour une
+      prise non-routeur. Désormais `type` (Routeur/Terminal) et
+      `power_source` (secteur/pile) séparément.
+    - **Lien, pile, dernier contact, disponibilité** (`_device_live`) : lus
+      dans le dernier état JSON de l'appareil (`linkquality`, `battery`,
+      `last_seen` epoch ms ou ISO) et `<nom>/availability`. `last_seen` et
+      `availability` sont des options de Zigbee2MQTT : `setup-zigbee.sh` les
+      active à l'installation ; sur une installation antérieure, le bouton
+      « Activer le suivi » envoie `bridge/request/options` (persisté par
+      Z2M) puis `bridge/request/restart` si la réponse dit
+      `restart_required`. État lu dans `bridge/info.config`.
+    - **Carte du maillage** : `bridge/request/networkmap` `{type: raw}` **à
+      la demande seulement** (long, chargeant pour le réseau radio), un seul
+      à la fois, déclaré échoué après `SCAN_TIMEOUT_S` (5 min ; une réponse
+      tardive est tout de même enregistrée). Réponse réduite par
+      `compact_map()` (`{nodes, links: [{s, t, lqi, depth, rel}]}`, `t` =
+      routeur interrogé, `rel` vu de `t` : 0 = s est son parent, 1 = son
+      enfant) et stockée dans `zigbee_maps` (`MAPS_KEEP` = 30 par réseau,
+      **incluse dans les sauvegardes** : `backup.TABLES`). Le relevé
+      **ne modifie pas les routes** — Zigbee les gère seul. Dessin SVG côté
+      navigateur : disposition à ressorts déterministe (coordinateur fixé au
+      centre), liens fusionnés par paire (LQI des deux côtés), trait épais
+      = parent/enfant, couleur ≥ 150 / 80-149 / < 80, comparaison avec un
+      autre relevé (tirets longs = nouveau, courts = disparu ; un nouveau
+      relevé est comparé d'office au précédent affiché), glisser/molette/
+      boutons de zoom, fiche du nœud, liste des points faibles.
+    - **Voile du relevé** (demande de l'utilisateur) : gris + cercle tournant
+      + « Mise à jour en cours… » sur la zone de la carte seulement ; en cas
+      d'échec le gris **reste** avec « Mise à jour échouée », la raison et
+      « Réessayer » (choisir un autre relevé dans la liste le lève). L'état
+      est tenu côté serveur (`scan_state()`) : il survit au rechargement.
   - **Annonce effacée** (charge utile vide, appareil retiré) → sortie de
     `_discovered` (`_by_topic`, dans `wes_mqtt.py`). Les lignes `devices`
     restent en base avec leur historique : il n'existe pas de suppression de
@@ -1126,7 +1182,7 @@ court / double-clic / appui long, tempo d'auto-validation, état partiel en
 visualiseur renvoie au login sur 401, celle de l'admin non — puis
 `setDisplay()` (chiffres significatifs, séparateurs) et `setRanges()` (durées
 des graphes) au chargement des réglages. `window.fmtNum` reste posé par
-`tile.js` pour `charts.js` : **charger `tile.js` avant `app.js`/`admin.js`**.
+`tile.js` pour `charts.js` : **charger `tile.js` avant `app.js`/`admin.js`**. De même `zigbee.js` (`window.DomoZigbee`) est chargé **avant** `admin.js`, qui l'appelle à l'initialisation.
 
 Le thème
 (couleurs, mono) est centralisé dans les variables CSS de `:root` (app.css).

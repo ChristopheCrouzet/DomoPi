@@ -245,6 +245,7 @@
   async function loadConnectors() {
     const list = (await api("/api/connectors"))
       .filter(c => c.type !== "virtual");   // interne (capteurs virtuels)
+    DomoZigbee.setConnectors(list);
     $("#conn-list").innerHTML = list.length ? "" :
       "<p class='muted'>Aucun contrôleur configuré pour l'instant.</p>";
     for (const c of list) {
@@ -443,131 +444,14 @@
     connectorForm({ type: "zigbee2mqtt", name: "Zigbee", enabled: true, config: { ...CONN_DEFAULTS.zigbee2mqtt } });
 
   /* ============================================ réseau Zigbee */
-  /* Fenêtre « Réseau Zigbee » d'un connecteur zigbee2mqtt : état de la
-     passerelle, appairage, appareils du réseau (renommer / retirer) et fil
-     d'événements. Zigbee2MQTT répond de façon asynchrone : la fenêtre relit
-     l'état toutes les ZIG_TICK_S secondes tant qu'elle est ouverte, et c'est
-     ce fil qui confirme (ou refuse) chaque ordre. À la fermeture, si le
-     réseau a changé, les périphériques sont (ré)importés dans DomoPi. */
-  const ZIG_TICK_S = 2;
-  const ZIG_PERMIT_S = 240;
-  let zigTimer = null;
-
+  /* L'onglet « Zigbee » vit dans zigbee.js ; le bouton « Réseau Zigbee »
+     d'un connecteur y mène, sur ce réseau. */
+  DomoZigbee.configure({ api, toast, esc, onImported: () => loadDevices() });
   function openZigbee(c) {
-    let st = null, dirty = false;
-    const since = Date.now() / 1000 - 5;
-    const zapi = (action, body) => api(`/api/connectors/${c.id}/zigbee/${action}`,
-      { method: "POST", body: JSON.stringify(body) });
-    const dlg = dialog(`<h2 style="margin-top:0">Réseau Zigbee — ${esc(c.name)}</h2>
-      <p id="zg-state" class="muted">Lecture de l'état…</p>
-      <div id="zg-help"></div>
-      <div class="row" style="align-items:center">
-        <div class="fix"><button class="btn primary" id="zg-permit" disabled>Autoriser l'appairage</button></div>
-        <div id="zg-permit-info" class="muted" style="font-size:.85rem"></div>
-      </div>
-      <div id="zg-events" class="zg-events"></div>
-      <h3>Appareils du réseau</h3>
-      <div id="zg-devices"></div>
-      <p class="muted" style="font-size:.82rem">Donnez son nom à un appareil
-        <b>avant</b> de l'importer : ses périphériques DomoPi sont créés sous ce
-        nom (« Lampe salon », « Lampe salon - Blanc »…) et un renommage ultérieur
-        ne les rebaptise pas.</p>
-      <div class="row" style="margin-top:.8rem">
-        <div class="fix"><button class="btn" id="zg-close">Fermer et importer</button></div>
-      </div>`);
-
-    const render = () => {
-      const online = st.bridge === "online";
-      $("#zg-state").innerHTML = !st.broker_connected
-        ? `<b style="color:var(--err)">DomoPi n'est pas connecté au broker MQTT</b>`
-        : online
-          ? `Zigbee2MQTT <b>en ligne</b>${st.version ? " — version " + esc(st.version) : ""}`
-            + `${st.coordinator ? " · dongle " + esc(st.coordinator) : ""}`
-            + `${st.channel ? " · canal " + esc(st.channel) : ""}`
-          : `<b style="color:var(--err)">Zigbee2MQTT ne répond pas</b>`;
-      $("#zg-help").innerHTML = !st.broker_connected
-        ? `<p class="diag-note">Vérifiez l'utilisateur et le mot de passe MQTT du
-             connecteur (« Configurer ») : ce sont ceux créés par
-             <span class="mono">sudo domopi-zigbee</span>.</p>`
-        : online ? ""
-        : `<p class="diag-note">Le service Zigbee2MQTT n'est pas installé, est
-             arrêté, ou n'a pas pu ouvrir le dongle. Sur le Pi :
-             <span class="mono">sudo domopi-zigbee</span> pour l'installer,
-             <span class="mono">journalctl -u zigbee2mqtt -n 30</span> pour lire
-             son journal (un dongle au firmware trop ancien y est signalé).</p>`;
-      const btn = $("#zg-permit");
-      btn.disabled = !online;
-      btn.textContent = st.permit_join ? "Refermer l'appairage" : "Autoriser l'appairage";
-      $("#zg-permit-info").innerHTML = st.permit_join
-        ? `<b style="color:var(--amber)">Appairage ouvert — encore ${st.permit_left_s} s.</b>
-           Mettez l'appareil en mode appairage (ampoule : réinitialisation
-           d'usine ; sonde ou télécommande : appui long sur son bouton).`
-        : online ? `Ouvre le réseau aux nouveaux appareils pendant ${ZIG_PERMIT_S / 60} minutes.` : "";
-      $("#zg-events").innerHTML = st.events.filter(e => e.ts >= since).map(e =>
-        `<div class="zg-ev ${esc(e.level)}">${esc(new Date(e.ts * 1000)
-          .toLocaleTimeString())} — ${esc(e.text)}</div>`).join("");
-      $("#zg-devices").innerHTML = !st.devices.length
-        ? `<p class="muted">Aucun appareil appairé pour l'instant.</p>`
-        : `<table class="zg-table"><tbody>${st.devices.map(d => `<tr>
-            <td><b>${esc(d.name)}</b><br><span class="muted">${
-              esc([d.vendor, d.model].filter(Boolean).join(" ") || "modèle inconnu")}${
-              d.description ? " — " + esc(d.description) : ""}</span></td>
-            <td class="zg-st">${d.interview === "SUCCESSFUL"
-              ? (d.supported ? `${d.entities} fonction${d.entities > 1 ? "s" : ""}`
-                             : `<span style="color:var(--warn)">non reconnu</span>`)
-              : d.interview === "FAILED"
-                ? `<span style="color:var(--err)">identification échouée</span>`
-                : "identification…"}<br><span class="muted">${
-              d.router ? "sur secteur (relais)" : "sur pile"}</span></td>
-            <td class="zg-act"><button class="btn sm" data-a="ren" data-i="${esc(d.ieee)}">Renommer</button>
-              <button class="btn sm danger" data-a="rm" data-i="${esc(d.ieee)}">Retirer</button></td>
-          </tr>`).join("")}</tbody></table>`;
-    };
-    const tick = async () => {
-      try { st = await api(`/api/connectors/${c.id}/zigbee`); render(); }
-      catch (e) { $("#zg-state").textContent = "Échec : " + e.message; }
-    };
-    const order = async (action, body) => {
-      try { await zapi(action, body); dirty = true; setTimeout(tick, 500); }
-      catch (e) { toast("Échec : " + e.message, 4600); }
-    };
-
-    $("#zg-permit").onclick = () =>
-      order("permit", { seconds: st && st.permit_join ? 0 : ZIG_PERMIT_S });
-    $("#zg-devices").onclick = ev => {
-      const b = ev.target.closest("button[data-a]");
-      if (!b || !st) return;
-      const d = st.devices.find(x => x.ieee === b.dataset.i);
-      if (!d) return;
-      if (b.dataset.a === "ren") {
-        const name = prompt("Nouveau nom de l'appareil (sans « / », « + » ni « # ») :", d.name);
-        if (name && name.trim() && name.trim() !== d.name)
-          order("rename", { ieee: d.ieee, name: name.trim() });
-      } else if (confirm(`Retirer « ${d.name} » du réseau Zigbee ?\n\n` +
-          "L'appareil devra être appairé de nouveau pour revenir. Ses " +
-          "périphériques restent dans DomoPi (avec leur historique), sans réponse.")) {
-        order("remove", { ieee: d.ieee, force: false });
-      }
-    };
-    $("#zg-close").onclick = () => dlg.close();
-
-    clearInterval(zigTimer);
-    zigTimer = setInterval(tick, ZIG_TICK_S * 1000);
-    tick();
-    dlg.onclose = async () => {
-      clearInterval(zigTimer); zigTimer = null;
-      // Importe ce que le réseau annonce (nouveaux appareils, renommages).
-      // Sans changement et sans appareil, inutile de lancer une découverte
-      // (elle patienterait 8 s pour rien).
-      if (!st || st.bridge !== "online" || !(dirty || st.devices.length)) return;
-      try {
-        if (st.permit_join) await zapi("permit", { seconds: 0 });
-        const r = await api(`/api/connectors/${c.id}/discover`);
-        toast(`${r.count} périphériques Zigbee importés`);
-        loadDevices();
-      } catch (e) { toast("Import : " + e.message); }
-    };
+    zigbeeNet = c.id;
+    if (location.hash === "#zigbee") showTab("zigbee"); else location.hash = "#zigbee";
   }
+  let zigbeeNet = null;
 
   /* ============================================ périphériques */
   async function loadDevices() {
@@ -2443,6 +2327,7 @@
         <div><label>Sirène / buzzer</label><select id="ta-siren"><option value="">— choisir —</option>${optHtml}</select></div>
         <div><label>Bip court (s)</label><input id="ta-short" type="number" min="1" max="60" value="2"></div>
         <div><label>Bip continu (min)</label><input id="ta-long" type="number" min="1" max="60" value="5"></div>
+        <div><label title="Après une intrusion : bip court, notification, puis ce délai de silence pour désarmer avant la sirène">Délai avant la sirène (s)</label><input id="ta-entry" type="number" min="0" max="600" value="30"></div>
         <div><label>Délai d'armement (s)</label><input id="ta-delay" type="number" min="0" max="600" value="30"></div>
       </div>
       <div class="row">
@@ -2460,7 +2345,7 @@
       const body = {
         detectors: [...dlg.querySelectorAll("#ta-dets input:checked")].map(c => +c.value),
         siren: q("#ta-siren") ? +q("#ta-siren") : null, short_s: q("#ta-short"),
-        long_min: q("#ta-long"), arm_delay_s: q("#ta-delay"),
+        long_min: q("#ta-long"), arm_delay_s: q("#ta-delay"), entry_s: q("#ta-entry"),
         remote: q("#ta-remote") ? +q("#ta-remote") : null, steps: q("#ta-steps"),
         armed: q("#ta-armed") ? +q("#ta-armed") : null };
       try { await api("/api/scenarios/template/alarm", { method: "POST", body: JSON.stringify(body) }); }
@@ -2579,13 +2464,14 @@
   wireSetting("#sc-maxdur", "scenario_max_duration_s", el => String(Math.round(+el.value * 3600)));
 
   /* ============================================ onglets */
-  const TABS = ["pages", "devices", "scenarios", "params", "icons", "general"];
+  const TABS = ["pages", "devices", "scenarios", "zigbee", "params", "icons", "general"];
   function showTab(name) {
     if (!TABS.includes(name)) name = "pages";
     document.querySelectorAll("#tabs .tab").forEach(b =>
       b.classList.toggle("active", b.dataset.tab === name));
     TABS.forEach(t => $("#tab-" + t).hidden = t !== name);
     if (name === "scenarios") pollScenarios();
+    if (name === "zigbee") { DomoZigbee.shown(zigbeeNet); zigbeeNet = null; }
     if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
   }
   document.querySelectorAll("#tabs .tab").forEach(b =>

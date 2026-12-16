@@ -158,6 +158,12 @@ CREATE TABLE IF NOT EXISTS push_subs(
   last_ok INTEGER,                             -- dernier envoi accepté
   last_error TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS zigbee_maps(        -- relevés de la carte du maillage Zigbee
+  id INTEGER PRIMARY KEY,
+  connector_id INTEGER NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,
+  ts INTEGER NOT NULL,                         -- epoch s du relevé
+  data TEXT NOT NULL                           -- JSON {nodes, links} (zigbee.compact_map)
+);
 CREATE INDEX IF NOT EXISTS idx_measures_dev_ts ON measures(device_id, ts);
 CREATE INDEX IF NOT EXISTS idx_journal_ts ON journal(ts);
 """

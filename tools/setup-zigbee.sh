@@ -279,6 +279,10 @@ if [ "$FIRST_INSTALL" -eq 1 ]; then
     #     redonne le dernier état connu dès l'abonnement ;
     #   - frontend désactivé : cette interface web n'a pas d'authentification
     #     par défaut, et l'appairage se fait depuis DomoPi ;
+    #   - advanced.last_seen + availability : horodatage du dernier message
+    #     et état en ligne/hors ligne de chaque appareil, affichés par l'onglet
+    #     « Zigbee » de DomoPi (qui sait aussi les activer après coup, par
+    #     bridge/request/options, sur une installation antérieure) ;
     #   - log_output console seul : les messages partent dans journald, pas
     #     dans des fichiers de log qui useraient la carte SD ;
     #   - network_key / pan_id / ext_pan_id à GENERATE : tirés au hasard au
@@ -307,7 +311,10 @@ frontend:
   enabled: false
 device_options:
   retain: true
+availability:
+  enabled: true
 advanced:
+  last_seen: epoch
   network_key: GENERATE
   pan_id: GENERATE
   ext_pan_id: GENERATE

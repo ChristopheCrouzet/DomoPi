@@ -95,14 +95,30 @@ installe et pilote :
    installe Node.js et Zigbee2MQTT (plusieurs minutes), lui crée un compte sur
    le broker MQTT local et ajoute le contrôleur **Zigbee** dans DomoPi. Il est
    relançable : il met alors Zigbee2MQTT à jour sans toucher au réseau.
-2. Dans DomoPi : *Paramètres → Contrôleurs → Zigbee → **Réseau Zigbee***.
-   Cliquez **Autoriser l'appairage** (4 minutes), puis mettez l'appareil en
-   mode appairage (ampoule : réinitialisation d'usine ; sonde, télécommande :
-   appui long sur son bouton). Son arrivée s'affiche dans la fenêtre.
-3. **Renommez** l'appareil (« Lampe salon ») *avant* de fermer : ses
-   périphériques DomoPi sont créés sous ce nom. **Fermer et importer** les
-   ajoute à l'onglet *Périphériques*, où vous cochez « surveillé » /
-   « pilotable » comme pour les autres.
+2. Dans DomoPi : onglet **Zigbee** de l'administration (il apparaît dès
+   qu'un réseau Zigbee existe ; le bouton *Réseau Zigbee* du contrôleur y
+   mène aussi). Cliquez **Autoriser l'appairage** (4 minutes), puis mettez
+   l'appareil en mode appairage (ampoule : réinitialisation d'usine ; sonde,
+   télécommande : appui long sur son bouton). Son arrivée s'affiche dans le
+   fil d'événements, et ses périphériques sont **importés automatiquement**
+   dans l'onglet *Périphériques* dès qu'il est identifié.
+3. **Renommez** l'appareil directement dans la liste (« Lampe salon »,
+   validé en quittant le champ ou par Entrée) : ses périphériques DomoPi
+   suivent (« Lampe salon - Blanc »…), sauf ceux dont vous avez déjà
+   personnalisé le nom. Cochez ensuite « surveillé » / « pilotable » dans
+   *Périphériques* comme pour les autres.
+
+L'onglet affiche pour chaque appareil son rôle (**routeur** : il relaie les
+messages des autres ; **terminal** : il ne relaie pas — les appareils sur
+pile, et certains sur secteur), la qualité de son lien radio, sa pile et son
+dernier contact. Si le suivi du dernier contact n'est pas actif, un bouton
+**Activer le suivi** le règle dans Zigbee2MQTT. La **carte du maillage**
+(bouton *Actualiser la carte*, de quelques secondes à quelques minutes) dessine
+qui relaie qui, la qualité de chaque lien et les points faibles ; les relevés
+sont conservés et deux relevés peuvent être comparés (par exemple avant et
+après l'ajout d'une prise routeur). Le relevé ne change pas les routes :
+Zigbee les gère seul ; pour améliorer une zone, on ajoute un routeur ou on
+réappaire l'appareil près d'un routeur.
 
 Ce qu'une ampoule devient : un périphérique principal (marche/arrêt et
 intensité 0-100 %), plus « … - Blanc » (température de couleur en kelvins) et
@@ -280,7 +296,13 @@ séquences et messages se règlent dans l'éditeur.
 - **Modèles** : « Modèle : alarme » et « Modèle : recharge de voiture » créent
   en un clic les sorties virtuelles et les scénarios correspondants ; vous ne
   choisissez que vos équipements (détecteurs, sirène, télécommande, prise).
-  Tout se retouche ensuite dans l'éditeur.
+  Tout se retouche ensuite dans l'éditeur. Sur intrusion, l'alarme fait un
+  **bip court**, envoie la **notification**, laisse un **délai avant la
+  sirène** (30 s par défaut, réglable) pour désarmer depuis le téléphone ou la
+  télécommande, puis lance le **bip continu**. Une alarme créée avant ce
+  réglage s'adapte dans l'éditeur : dans « Alarme - Intrusion », placer la
+  notification juste après le bip court et ajouter une action **Pause** avant
+  le lancement du bip continu.
 - **Réglages des scénarios** : source de la couleur **Tempo** (le périphérique
   qui la donne : capteur du WES, de la box ou sortie virtuelle — texte
   bleu/blanc/rouge ou code 1/2/3), adresse de **notification** (HTTP POST au

@@ -316,6 +316,25 @@ async def discover(cid: int, request: Request):
             found = await asyncio.to_thread(inst.discover)
             if found:
                 break
+    _upsert_devices(cid, found)
+    journal.info("discover", f"{len(found)} périphériques découverts (connecteur {cid})")
+    resp: dict = {"count": len(found)}
+    # Pour les connecteurs MQTT : état de la connexion DomoPi <-> broker et
+    # IP LAN du Pi, utilisés par l'aide à la configuration côté client.
+    bc = getattr(inst, "broker_connected", None)
+    if bc is not None:
+        resp["broker_connected"] = bc
+        resp["connected_s"] = getattr(inst, "connected_s", 0)
+        resp["server_ip"] = _lan_ip()
+    # Zigbee : la découverte ne trouve rien si Zigbee2MQTT ne tourne pas —
+    # l'admin doit pouvoir le dire au lieu d'incriminer le broker.
+    if hasattr(inst, "network_status"):
+        resp["bridge"] = inst.network_status()["bridge"]
+    return resp
+
+
+def _upsert_devices(cid: int, found: list[dict]):
+    """Import (ou mise à jour) en base des périphériques découverts."""
     conn = db.get_conn()
     # Échelle affectée d'office aux nouveaux périphériques détectés « proportionnels »
     # (l'échelle par défaut peut avoir été supprimée : on vérifie qu'elle existe).
@@ -368,20 +387,6 @@ async def discover(cid: int, request: Request):
             "AND instr(name, ?) > 0",
             (d["name"], cid, d["external_id"], "�"))
     conn.commit()
-    journal.info("discover", f"{len(found)} périphériques découverts (connecteur {cid})")
-    resp: dict = {"count": len(found)}
-    # Pour les connecteurs MQTT : état de la connexion DomoPi <-> broker et
-    # IP LAN du Pi, utilisés par l'aide à la configuration côté client.
-    bc = getattr(inst, "broker_connected", None)
-    if bc is not None:
-        resp["broker_connected"] = bc
-        resp["connected_s"] = getattr(inst, "connected_s", 0)
-        resp["server_ip"] = _lan_ip()
-    # Zigbee : la découverte ne trouve rien si Zigbee2MQTT ne tourne pas —
-    # l'admin doit pouvoir le dire au lieu d'incriminer le broker.
-    if hasattr(inst, "network_status"):
-        resp["bridge"] = inst.network_status()["bridge"]
-    return resp
 
 
 # ---------------------------------------------------------------- Zigbee
@@ -393,24 +398,83 @@ def _zigbee(cid: int):
     return inst
 
 
+def _zigbee_import_new(cid: int, inst) -> int:
+    """Import automatique des périphériques annoncés par le réseau et absents
+    de la base (appareil tout juste appairé). Ceux déjà en base ne sont pas
+    retouchés ici : leur nom suit les renommages (zigbee._propagate_rename)."""
+    found = inst.discover()
+    if not found:
+        return 0
+    known = {r["external_id"] for r in db.get_conn().execute(
+        "SELECT external_id FROM devices WHERE connector_id=?", (cid,)).fetchall()}
+    new = [d for d in found if d["external_id"] not in known]
+    if new:
+        _upsert_devices(cid, new)
+        journal.info("discover", f"Zigbee : {len(new)} nouveau(x) périphérique(s) "
+                                 f"importé(s) (connecteur {cid})")
+    return len(new)
+
+
 @app.get("/api/connectors/{cid}/zigbee")
 async def zigbee_status(cid: int, request: Request):
     """État du réseau Zigbee : passerelle, appairage en cours, appareils,
-    fil d'événements (fenêtre « Réseau Zigbee », interrogée en boucle)."""
+    fil d'événements, relevé de carte en cours (onglet « Zigbee », interrogé
+    en boucle). Importe au passage les périphériques nouvellement annoncés
+    (`imported` = leur nombre)."""
     auth.require_admin(request)
-    return _zigbee(cid).network_status()
+    inst = _zigbee(cid)
+    st = inst.network_status()
+    st["imported"] = await asyncio.to_thread(_zigbee_import_new, cid, inst)
+    return st
+
+
+@app.get("/api/connectors/{cid}/zigbee/maps")
+async def zigbee_maps(cid: int, request: Request):
+    """Relevés de carte conservés, du plus récent au plus ancien (sans le
+    contenu : {id, ts, nodes, links})."""
+    auth.require_admin(request)
+    rows = db.get_conn().execute(
+        "SELECT id, ts, data FROM zigbee_maps WHERE connector_id=? "
+        "ORDER BY ts DESC, id DESC", (cid,)).fetchall()
+    out = []
+    for r in rows:
+        d = json.loads(r["data"])
+        out.append({"id": r["id"], "ts": r["ts"], "nodes": len(d.get("nodes", [])),
+                    "links": len(d.get("links", []))})
+    return out
+
+
+@app.get("/api/connectors/{cid}/zigbee/maps/{mid}")
+async def zigbee_map(cid: int, mid: int, request: Request):
+    auth.require_admin(request)
+    r = db.get_conn().execute("SELECT id, ts, data FROM zigbee_maps "
+                              "WHERE id=? AND connector_id=?", (mid, cid)).fetchone()
+    if not r:
+        raise HTTPException(404, "Relevé inconnu")
+    return {"id": r["id"], "ts": r["ts"], **json.loads(r["data"])}
 
 
 @app.post("/api/connectors/{cid}/zigbee/{action}")
 async def zigbee_action(cid: int, action: str, request: Request):
     """Ordres au réseau : `permit` {seconds} (0 = refermer l'appairage),
-    `rename` {ieee, name}, `remove` {ieee, force}. La réponse de Zigbee2MQTT
-    est asynchrone : elle arrive dans le fil d'événements de l'état."""
+    `rename` {ieee, name}, `remove` {ieee, force}, `networkmap` (relevé de
+    la carte), `tracking` (active dernier contact + disponibilité dans
+    Zigbee2MQTT). La réponse de Zigbee2MQTT est asynchrone : elle arrive dans
+    le fil d'événements ou l'état du relevé."""
     auth.require_admin(request)
     inst = _zigbee(cid)
-    b = await request.json()
     try:
-        if action == "permit":
+        b = await request.json()
+    except ValueError:
+        b = {}
+    if not isinstance(b, dict):
+        b = {}
+    try:
+        if action == "networkmap":
+            ok = inst.start_networkmap()
+        elif action == "tracking":
+            ok = inst.enable_tracking()
+        elif action == "permit":
             ok = inst.permit_join(int(b.get("seconds", 240)))
         elif action == "rename":
             ok = inst.rename_device(str(b.get("ieee", "")), str(b.get("name", "")))
