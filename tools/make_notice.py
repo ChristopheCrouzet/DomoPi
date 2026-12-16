@@ -329,16 +329,17 @@ def build():
     d.h(1, "Sommaire")
     d.ol([
         "Installation initiale",
-        "Initialisation des contrôleurs domotiques (WES, eedomus)",
+        "Initialisation des contrôleurs domotiques (WES, eedomus, Zigbee)",
         "Utilisation normale : consulter et éditer les pages",
         "Dépannage : journal et fenêtre d’essai d’un périphérique",
         "Capteurs virtuels : syntaxe et création",
         "Mettre en place un certificat HTTPS valide",
+        "Scénarios, alarme et notifications sur le téléphone",
     ])
     d.note("Deux rôles existent. L’**administrateur** voit le bouton "
            "**Paramètres** du bandeau et accède à tout ce qui est décrit ici. "
            "Un compte **lecteur** ne voit que les pages de visualisation et peut piloter "
-           "les sorties autorisées. Les chapitres 1, 2, 5 et 6 supposent le compte "
+           "les sorties autorisées. Les chapitres 1, 2, 5, 6 et 7 supposent le compte "
            "administrateur ; le chapitre 3 concerne tout le monde.")
 
     # ============================================================ 1
@@ -459,7 +460,76 @@ systemctl status nginx mosquitto   # frontal HTTPS et broker MQTT
         "de réglage prêtes à l’emploi. Piloter le volume, l’entrée "
         "ou le programme suppose l’ampli allumé.")
 
-    d.h(2, "2.4 Régler les périphériques découverts")
+    d.h(2, "2.4 Réseau Zigbee (ampoules, prises, sondes, détecteurs)")
+    d.p("Il faut un **dongle Zigbee USB** branché sur le Pi (testé : SONOFF "
+        "ZBDongle-E). Le Zigbee passe par **Zigbee2MQTT**, un service à part "
+        "que DomoPi installe et pilote. Une fois pour toutes, en SSH sur le Pi :")
+    d.code("sudo domopi-zigbee")
+    d.p("La commande installe Zigbee2MQTT, lui crée un compte sur le broker "
+        "MQTT et ajoute le contrôleur **Zigbee** dans DomoPi. Elle est "
+        "relançable : elle met alors Zigbee2MQTT à jour sans toucher au réseau.")
+    d.p("Tout le reste se fait dans l’onglet **Zigbee** de **Paramètres**, qui "
+        "apparaît dès qu’un réseau Zigbee existe (le bouton **Réseau Zigbee** "
+        "du contrôleur y mène aussi). Avec plusieurs dongles, une liste en haut "
+        "de l’onglet choisit le réseau affiché.")
+    d.ol([
+        "**Autoriser l’appairage** ouvre le réseau pendant 4 minutes.",
+        "Mettez l’appareil en mode appairage : réinitialisation d’usine pour une "
+        "ampoule, appui long sur le bouton pour une sonde ou une télécommande. "
+        "Son arrivée s’affiche dans le fil d’événements.",
+        "Dès qu’il est identifié, ses périphériques sont **importés "
+        "automatiquement** dans l’onglet **Périphériques**.",
+        "**Renommez-le** directement dans la liste (« Lampe salon ») : le nom est "
+        "enregistré en quittant le champ ou par Entrée. Tous ses périphériques "
+        "DomoPi suivent (« Lampe salon - Blanc »…), sauf ceux dont vous avez "
+        "déjà personnalisé le nom.",
+    ])
+    d.img("02-zigbee.png",
+          "L’onglet //Zigbee// : état de la passerelle, appairage, puis un appareil "
+          "par ligne, avec son rôle, la qualité de son lien radio, sa pile et son "
+          "dernier contact.")
+    d.table(
+        ["Colonne", "Signification"],
+        [["Rôle", "**Routeur** : l’appareil relaie les messages des autres "
+                  "(la plupart des prises et ampoules). **Terminal** : il ne "
+                  "relaie pas (appareils sur pile, et certains sur secteur). "
+                  "Suit l’alimentation : secteur ou pile."],
+         ["Link Quality", "Note de qualité radio de 0 à 255 calculée par la puce "
+                          "(ni des dBm, ni un rapport signal/bruit), pour le "
+                          "dernier saut de son dernier message. Vert ≥ 150, "
+                          "orange de 80 à 149, rouge en dessous."],
+         ["Dernier contact", "Âge du dernier message reçu de l’appareil. "
+                             "« hors ligne » dans la colonne État : appareil "
+                             "muet depuis trop longtemps."]],
+        [2.4, 7.6])
+    d.note("Si le dernier contact n’est pas suivi (installation antérieure), un "
+           "bouton **Activer le suivi** le règle dans Zigbee2MQTT, sans SSH ; "
+           "Zigbee2MQTT redémarre au besoin (une vingtaine de secondes, les "
+           "appairages sont conservés).")
+
+    d.h(3, "La carte du maillage")
+    d.p("Zigbee est un réseau **maillé** : les routeurs relaient les messages, "
+        "et chaque appareil sur pile se rattache à un routeur, son **parent**. "
+        "**Actualiser la carte** interroge chaque routeur sur ses voisins "
+        "(de quelques secondes à quelques minutes ; la zone est grisée pendant "
+        "la mise à jour, et le reste si elle échoue, avec la raison et "
+        "« Réessayer »). Les relevés sont conservés : **Comparer avec** "
+        "superpose un relevé précédent (tirets longs = lien apparu, courts = "
+        "disparu) — utile avant et après l’ajout d’une prise.")
+    d.img("02-zigbee-carte.png",
+          "La carte : coordinateur (carré), routeurs (ronds pleins), terminaux "
+          "(ronds creux) ; trait épais = lien parent-enfant, couleur = Link "
+          "Quality. Un clic sur un appareil affiche ses liens, mesurés des deux "
+          "côtés.")
+    d.p("Sous la carte, la liste des **points faibles** signale les liens "
+        "médiocres vers un parent, les routeurs qui n’ont pas répondu et les "
+        "appareils absents du relevé. Le relevé ne modifie rien : Zigbee "
+        "choisit seul ses routes. Pour renforcer une zone, ajoutez une prise "
+        "routeur à mi-chemin, ou réappairez l’appareil près d’un bon routeur.")
+    d.note("Une ampoule routeur coupée à l’interrupteur mural fait un trou dans "
+           "le maillage : préférez des prises toujours alimentées comme relais.")
+
+    d.h(2, "2.5 Régler les périphériques découverts")
     d.p("Onglet **Périphériques**. Chaque ligne se règle directement dans "
         "le tableau ; **il n’y a pas de bouton Enregistrer** : une case part au "
         "clic, un champ de saisie dès que vous en sortez, et le message "
@@ -868,6 +938,74 @@ sudo certbot renew --dry-run   # répétition du renouvellement
            "l’émission est refusée pour dépassement de quota "
            "(//too many certificates already issued//), il faut attendre, ou "
            "prendre un nom de domaine à soi pour quelques euros par an.")
+
+    # ============================================================ 7
+    d.h(1, "7. Scénarios, alarme et notifications")
+    d.p("Onglet **Scénarios** de **Paramètres**. Un scénario se **déclenche** "
+        "sur un événement, vérifie une **condition**, puis exécute ses "
+        "**actions** dans l’ordre. Rien n’est figé : seuils, heures, durées, "
+        "équipements et messages se règlent dans l’éditeur (**Modifier**).")
+    d.img("07-scenarios.png",
+          "La liste des scénarios : la case active ou suspend un scénario ; "
+          "**Exécuter** le lance à la main, **Arrêter** l’interrompt en "
+          "exécutant ses actions de fin.")
+    d.table(
+        ["Élément", "Possibilités"],
+        [["Déclencheurs", "Seuil franchi, changement d’état, valeur précise, "
+                          "intrusion (détecteurs), séquence de boutons d’une "
+                          "télécommande, calendrier, jour Tempo, périodicité, "
+                          "demande manuelle. Combinables en ET / OU."],
+         ["Conditions", "Valeur d’un périphérique (avec « vraie depuis au moins "
+                        "N secondes »), état d’un autre scénario, plage "
+                        "horaire, jour Tempo. Vide = toujours vraie."],
+         ["Actions", "Commande d’un périphérique (avec durée et action inverse "
+                     "à la fin), calcul dans une sortie virtuelle, "
+                     "lancer / arrêter un autre scénario, notification, pause."]],
+        [2.4, 7.6])
+    d.p("Les données propres aux scénarios — alarme armée, mode, boutons de "
+        "demande — sont des **sorties virtuelles** (chapitre 5.5) : elles ont "
+        "leur tuile et se pilotent depuis le téléphone.")
+
+    d.h(2, "7.1 Le modèle d’alarme")
+    d.p("**Modèle : alarme** crée en un clic la sortie « Alarme armée » et les "
+        "scénarios ; vous choisissez seulement les détecteurs, la sirène et, "
+        "si vous en avez une, la télécommande et sa séquence de désarmement. "
+        "Sur intrusion, l’alarme armée enchaîne :")
+    d.ol([
+        "un **bip court** de la sirène (2 s par défaut) ;",
+        "la **notification** sur le téléphone ;",
+        "le **délai avant la sirène** (30 s par défaut) : le temps de désarmer, "
+        "depuis la tuile « Alarme armée » du téléphone ou la télécommande — la "
+        "sirène ne part alors pas ;",
+        "le **bip continu** (5 min par défaut), arrêté net par le désarmement.",
+    ])
+    d.img("07-alarme.png",
+          "Les actions du scénario « Alarme - Intrusion » : bip court, "
+          "notification, pause de 30 s, puis lancement du bip continu. Les "
+          "flèches changent l’ordre des actions.")
+    d.note("Une alarme créée avant l’apparition du délai se met à niveau dans "
+           "l’éditeur de « Alarme - Intrusion » : remontez la notification juste "
+           "après le bip court, puis ajoutez une action **Pause** avant le "
+           "lancement du bip continu.")
+    d.p("Le **délai d’armement** (30 s par défaut) est le temps de quitter les "
+        "lieux après avoir armé : pendant ce délai, une détection ne déclenche "
+        "rien.")
+
+    d.h(2, "7.2 Notifications sur le téléphone")
+    d.p("Les notifications des scénarios arrivent sur le téléphone, appli "
+        "fermée et écran verrouillé. Sur **iPhone** (iOS 16.4 ou plus récent), "
+        "une seule fois par appareil :")
+    d.ol([
+        "ouvrez DomoPi dans **Safari**, touchez **Partager** puis **Sur l’écran "
+        "d’accueil** ;",
+        "ouvrez DomoPi **depuis cette icône** et reconnectez-vous ;",
+        "touchez la **cloche** du bandeau, nommez l’appareil, **Activer les "
+        "notifications**, puis acceptez la demande d’iOS ; **Envoyer un test** "
+        "vérifie la chaîne.",
+    ])
+    d.p("Les appareils abonnés sont listés dans **Scénarios → Réglages des "
+        "scénarios**, avec « Tester » et « Retirer ». Les notifications "
+        "suivent les réglages d’iOS (Concentration, Ne pas déranger).")
 
     return d
 

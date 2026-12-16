@@ -70,9 +70,11 @@ domopi setup/
 │   └── deploy-remote.sh     partie exécutée sur le Pi par deploy.ps1
 ├── deploy/                  domopi.service, nginx-domopi.conf, proxy-params,
 │                            mosquitto-domopi.conf
-├── doc/notice/              les 11 captures de la notice (versionnées : la
+├── doc/notice/              les 15 captures de la notice (versionnées : la
 │                            notice se régénère sans navigateur ; les (re)faire
-│                            avec .claude/skills/run-domopi/notice_shots.py)
+│                            avec .claude/skills/run-domopi/notice_shots.py,
+│                            et notice_shots_zigbee.py pour 02-zigbee*,
+│                            07-scenarios et 07-alarme — réseau simulé)
 ├── install.sh              installeur idempotent (sudo bash install.sh)
 ├── requirements.txt
 ├── README.md               doc utilisateur
@@ -1133,6 +1135,12 @@ config dans `static/js/admin.js:CONN_FIELDS` / `CONN_DEFAULTS`.
     `_discovered` (`_by_topic`, dans `wes_mqtt.py`). Les lignes `devices`
     restent en base avec leur historique : il n'existe pas de suppression de
     périphérique hors capteurs virtuels.
+  - **Relance de `domopi-zigbee`** sur une installation existante : la
+    configuration n'est jamais réécrite, mais si `advanced.last_seen` ou
+    `availability.enabled` manquent, le script les demande à Zigbee2MQTT
+    (`mosquitto_pub` sur `bridge/request/options`, que Z2M écrit dans son
+    fichier) puis le redémarre et attend de nouveau « online »
+    (`wait_online`). Même effet que le bouton « Activer le suivi ».
   - `device_options.retain: true` dans la configuration de Zigbee2MQTT : sans
     lui les états ne sont publiés qu'au changement, et un redémarrage de
     DomoPi laisse les ampoules « sans réponse ».

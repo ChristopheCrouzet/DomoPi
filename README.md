@@ -94,7 +94,8 @@ installe et pilote :
 1. En SSH sur le Pi : `sudo domopi-zigbee`. Le script détecte le dongle,
    installe Node.js et Zigbee2MQTT (plusieurs minutes), lui crée un compte sur
    le broker MQTT local et ajoute le contrôleur **Zigbee** dans DomoPi. Il est
-   relançable : il met alors Zigbee2MQTT à jour sans toucher au réseau.
+   relançable : il met alors Zigbee2MQTT à jour sans toucher au réseau, et
+   active au besoin le suivi du dernier contact et de la disponibilité.
 2. Dans DomoPi : onglet **Zigbee** de l'administration (il apparaît dès
    qu'un réseau Zigbee existe ; le bouton *Réseau Zigbee* du contrôleur y
    mène aussi). Cliquez **Autoriser l'appairage** (4 minutes), puis mettez

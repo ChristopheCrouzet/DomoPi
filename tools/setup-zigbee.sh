@@ -369,22 +369,25 @@ systemctl restart --no-block zigbee2mqtt
 # Zigbee2MQTT publie son état en retained sur <base_topic>/bridge/state : le
 # lire sur le broker prouve d'un coup que le dongle répond, que le service
 # tourne et que ses identifiants MQTT sont acceptés.
+wait_online() {
+    ONLINE=0
+    SECONDS=0
+    while [ "$SECONDS" -lt 90 ]; do
+        STATE=$(mosquitto_sub -h 127.0.0.1 -u "$Z2M_USER" -P "$PASS" \
+                -t zigbee2mqtt/bridge/state -C 1 -W 5 2>/dev/null || true)
+        # Le service doit aussi être réellement actif : un « online » retained
+        # pourrait dater d'une exécution précédente.
+        if echo "$STATE" | grep -q online && systemctl is-active --quiet zigbee2mqtt; then
+            ONLINE=1
+            break
+        fi
+        # mosquitto_sub rend la main tout de suite si le broker refuse la
+        # connexion : cette pause évite de tourner à vide.
+        sleep 2
+    done
+}
 msg "Démarrage de Zigbee2MQTT (jusqu'à 90 s)…"
-ONLINE=0
-SECONDS=0
-while [ "$SECONDS" -lt 90 ]; do
-    STATE=$(mosquitto_sub -h 127.0.0.1 -u "$Z2M_USER" -P "$PASS" \
-            -t zigbee2mqtt/bridge/state -C 1 -W 5 2>/dev/null || true)
-    # Le service doit aussi être réellement actif : un « online » retained
-    # pourrait dater d'une exécution précédente.
-    if echo "$STATE" | grep -q online && systemctl is-active --quiet zigbee2mqtt; then
-        ONLINE=1
-        break
-    fi
-    # mosquitto_sub rend la main tout de suite si le broker refuse la
-    # connexion : cette pause évite de tourner à vide.
-    sleep 2
-done
+wait_online
 
 if [ "$ONLINE" -ne 1 ]; then
     LOGS=$(journalctl -u zigbee2mqtt -n 25 --no-pager 2>&1 || true)
@@ -408,6 +411,29 @@ if [ "$ONLINE" -ne 1 ]; then
     fail "Zigbee2MQTT n'a pas démarré. Journal complet : journalctl -u zigbee2mqtt -n 100 --no-pager"
 fi
 ok "Zigbee2MQTT est en ligne."
+
+# ---------------------------------------------------------------- suivi
+# Dernier contact (advanced.last_seen) et disponibilité : affichés par l'onglet
+# « Zigbee » de DomoPi. Une configuration créée avant leur ajout ne les a pas,
+# et ce script ne réécrit jamais une configuration existante : on les demande
+# à Zigbee2MQTT lui-même (bridge/request/options), qui les écrit dans son
+# fichier, puis on le redémarre pour qu'il les applique. Rien si déjà actifs.
+if ! grep -Eq '^[[:space:]]+last_seen:[[:space:]]*(epoch|ISO)' "$CONF" \
+   || ! grep -A3 -E '^availability:' "$CONF" | grep -Eq 'enabled:[[:space:]]*true'; then
+    msg "Activation du suivi des appareils (dernier contact, disponibilité)…"
+    mosquitto_pub -h 127.0.0.1 -u "$Z2M_USER" -P "$PASS" \
+        -t zigbee2mqtt/bridge/request/options \
+        -m '{"options":{"advanced":{"last_seen":"epoch"},"availability":{"enabled":true}}}' \
+        || warn "Requête refusée par le broker : activez le suivi depuis l'onglet Zigbee de DomoPi."
+    sleep 3
+    systemctl restart --no-block zigbee2mqtt
+    wait_online
+    if [ "$ONLINE" -eq 1 ]; then
+        ok "Suivi activé."
+    else
+        fail "Zigbee2MQTT ne repart pas après l'activation du suivi. Journal : journalctl -u zigbee2mqtt -n 100 --no-pager"
+    fi
+fi
 
 # ---------------------------------------------------------------- DomoPi
 # Écriture faite sous le compte « domopi », jamais en root : la base est en
