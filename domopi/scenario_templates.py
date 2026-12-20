@@ -174,7 +174,7 @@ def make_alarm(p: dict) -> list[int]:
         # pendant la pause : la sirène ne part pas.
         if p.get("notify", True):
             actions.append({"type": "notify", "title": "Alarme",
-                            "message": "Intrusion détectée !"})
+                            "message": "Intrusion détectée par {déclencheur} !"})
         if entry_s > 0:
             actions.append({"type": "pause", "duration": {
                 "mode": "fixed", "value": entry_s, "unit": "s"}})

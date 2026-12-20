@@ -584,6 +584,7 @@ class _Run:
         self.wait_until = 0.0
         self.cause = cause
         self.started = now
+        self.trigger: list[int] = []           # périphériques déclencheurs
 
 
 class Engine:
@@ -591,6 +592,7 @@ class Engine:
         self.clock = clock
         self.scen: dict[int, dict] = {}       # id -> {id,name,enabled,def}
         self.tstate: dict[tuple, dict] = {}   # (sid, chemin) -> état du déclencheur
+        self._fired: list[int] = []           # périphériques déclencheurs du tour
         self.runs: dict[int, _Run] = {}
         self.queued: dict[int, str] = {}      # sid -> cause (file d'attente d'1)
         self.cur: dict[int, str | None] = {}  # périphérique -> valeur courante
@@ -775,6 +777,19 @@ class Engine:
         return (any(fired) and all(f or lv for f, lv in res)), all(levels)
 
     def _eval_trigger(self, sid, t, path, now) -> tuple[bool, bool]:
+        fired, level = self._eval_trigger1(sid, t, path, now)
+        if fired:
+            # mémorise le(s) périphérique(s) à l'origine du déclenchement,
+            # pour la balise {déclencheur} des notifications
+            st = self.tstate.get((sid, path)) or {}
+            ids = st.get("hit") if t["type"] == "intrusion" else (
+                [t["device"]] if "device" in t else [])
+            for did in ids or []:
+                if did not in self._fired:
+                    self._fired.append(did)
+        return fired, level
+
+    def _eval_trigger1(self, sid, t, path, now) -> tuple[bool, bool]:
         key = (sid, path)
         st = self.tstate.get(key)
         first = st is None
@@ -846,6 +861,7 @@ class Engine:
         if k == "intrusion":
             fired, level = False, False
             ons = st.setdefault("on", {})
+            hit = st["hit"] = []
             for did in t["devices"]:
                 v = self.cur.get(did)
                 if v is None:
@@ -853,6 +869,7 @@ class Engine:
                 on = is_on(v)
                 if not first and on and ons.get(did) is False:
                     fired = True
+                    hit.append(did)
                 ons[did] = on
                 level = level or on
             return fired, level
@@ -966,7 +983,7 @@ class Engine:
             "SELECT 1 FROM scenario_timers WHERE scenario_id=? LIMIT 1",
             (sid,)).fetchone())
 
-    def request(self, sid, cause, now, force=False) -> str:
+    def request(self, sid, cause, now, force=False, trigger=None) -> str:
         """Demande d'exécution (déclencheur, autre scénario, bouton)."""
         sc = self.scen.get(sid)
         if sc is None:
@@ -1004,6 +1021,7 @@ class Engine:
                    f"« {sc['name']} » a été désactivé (redéclenchement en boucle).")
             return "désactivé (boucle)"
         self.runs[sid] = _Run(sc, cause, now)
+        self.runs[sid].trigger = list(trigger or [])
         self.last[sid] = {"start": now, "end": None, "cause": cause, "error": ""}
         log = journal.debug if cause.startswith("périodique") else journal.info
         log("scenarios", f"« {sc['name']} » démarré ({cause})")
@@ -1125,7 +1143,8 @@ class Engine:
             target = a["scenario"]
             tname = (self.scen.get(target) or {}).get("name", f"#{target}")
             if a["do"] == "start":
-                res = self.request(target, f"lancé par « {name} »", now)
+                res = self.request(target, f"lancé par « {name} »", now,
+                                   trigger=run.trigger)
                 journal.debug("scenarios", f"« {name} » : lancement de « {tname} » : {res}")
             elif a["do"] == "stop":
                 self.stop(target, f"arrêté par « {name} »", now)
@@ -1135,7 +1154,10 @@ class Engine:
                              + ("activé" if a["do"] == "enable" else "désactivé"))
             return True
         if k == "notify":
-            notify(name, a.get("title") or name, render_message(a["message"], name))
+            trig = ", ".join((self._device(d) or {}).get("name", f"#{d}")
+                             for d in run.trigger)
+            notify(name, a.get("title") or name,
+                   render_message(a["message"], name, trig))
             return True
         if k == "pause":
             d = self._duration_s(a["duration"], name)
@@ -1199,11 +1221,13 @@ class Engine:
 
         # 1. déclencheurs (tous évalués, même désactivés : les fronts restent à jour)
         for sid, sc in list(self.scen.items()):
+            self._fired = []
             fired, _ = self._eval_group(sid, sc["def"]["triggers"], (), now)
             if fired and sc["enabled"]:
                 kinds = {t["type"] for t in _walk(sc["def"]["triggers"])}
                 cause = "périodique" if kinds == {"periodic"} else "déclencheur"
-                self.request(sid, cause, now)
+                self.request(sid, cause, now, trigger=self._fired)
+        self._fired = []
 
         # 2. condition de maintien
         for sid, sc in list(self.scen.items()):
@@ -1467,19 +1491,32 @@ def set_enabled(sid: int, enabled: bool, engine: Engine | None = None):
 _REF = re.compile(r"\{([^{}]+)\}")
 
 
-def render_message(msg: str, scenario: str) -> str:
-    """Remplace {Nom du périphérique} par sa valeur et {scenario} par le nom."""
+# Balise du (des) périphérique(s) à l'origine du déclenchement. Les variantes
+# « Nom d'un périphérique »… couvrent les messages écrits d'après l'ancienne
+# aide de l'éditeur, qui laissait croire que cette balise donnait le détecteur.
+TRIGGER_TAGS = {"declencheur", "peripherique", "nom du peripherique",
+                "nom d'un peripherique"}
+
+
+def render_message(msg: str, scenario: str, trigger: str = "") -> str:
+    """Remplace {Nom du périphérique} par sa valeur, {scenario} par le nom du
+    scénario et {déclencheur} par le nom du périphérique qui l'a déclenché."""
     ctx = None
 
     def sub(m):
         nonlocal ctx
         name = m.group(1).strip()
-        if formula._norm(name) == "scenario":
+        key = formula._norm(name).replace("’", "'")
+        if key == "scenario":
             return scenario
         if ctx is None:
             ctx = formula.Resolver()
         d = ctx._dev(name)
-        return str(d["last_value"]) if d is not None else m.group(0)
+        if d is not None:
+            return str(d["last_value"])
+        if key in TRIGGER_TAGS:
+            return trigger or "—"
+        return m.group(0)
     return _REF.sub(sub, msg)
 
 

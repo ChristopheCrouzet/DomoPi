@@ -2190,8 +2190,9 @@
           .map(s => [String(s.id), s.name])), String(item.scenario), v => item.scenario = v ? +v : "")));
       if (t === "notify") add(field("Titre (facultatif)", inp("text", item.title, v => item.title = v)),
         field("Message", inp("text", item.message, v => item.message = v,
-          { placeholder: "Intrusion ! Température : {Temp salon}" }),
-          "{Nom d'un périphérique} est remplacé par sa valeur, {scenario} par le nom du scénario"));
+          { placeholder: "Intrusion par {déclencheur} ! Température : {Temp salon}" }),
+          "{déclencheur} = nom du périphérique qui a déclenché, {scenario} = nom du scénario, "
+          + "{Temp salon} (nom exact d'un périphérique) = sa valeur"));
       if (t === "pause") { box.append(row); box.append(durationEditor(item, false, R)); return box; }
     }
     box.append(row);

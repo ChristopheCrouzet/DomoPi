@@ -806,7 +806,15 @@ Décisions structurantes :
   en plus HTTP POST vers `notify_url` (ntfy : corps = message, en-tête
   `Title` encodé RFC 2047 s'il n'est pas ASCII, `Authorization: Bearer` si
   `notify_token`), dans un thread jetable. `{Nom}` du message = valeur du
-  périphérique, `{scenario}` = nom du scénario.
+  périphérique, `{scenario}` = nom du scénario, `{déclencheur}` = nom du
+  (des) périphérique(s) dont le déclencheur a tiré (20/12/2026 : pour une
+  intrusion, seuls les détecteurs passés à 1 dans ce tour). Mémorisé par
+  `_eval_trigger` dans `Engine._fired`, porté par `_Run.trigger` et **transmis
+  au scénario lancé** par une action `scenario`. Alias acceptés :
+  `{périphérique}`, `{Nom du/d'un périphérique}` — l'ancienne aide de
+  l'éditeur laissait croire que `{Nom d'un périphérique}` donnait le
+  détecteur (cas réel : notification reçue avec la balise brute). Un vrai
+  périphérique de ce nom reste prioritaire.
 - **Tempo** : source = un périphérique désigné par les réglages
   `tempo_today_device` / `tempo_tomorrow_device` (texte bleu/blanc/rouge,
   blue/white/red, ou code EDF 1/2/3). Choix délibéré face au point ouvert de
