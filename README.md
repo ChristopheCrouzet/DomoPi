@@ -107,7 +107,10 @@ installe et pilote :
    validé en quittant le champ ou par Entrée) : ses périphériques DomoPi
    suivent (« Lampe salon - Blanc »…), sauf ceux dont vous avez déjà
    personnalisé le nom. Cochez ensuite « surveillé » / « pilotable » dans
-   *Périphériques* comme pour les autres.
+   *Périphériques* comme pour les autres — ou directement depuis l'onglet
+   Zigbee : le chevron **▸ n** en début de ligne déplie l'appareil sur ses
+   n périphériques DomoPi, présentés et modifiables exactement comme dans
+   *Périphériques* (surveillé, nom, unité, pilotable, échelle, icônes, essai).
 
 L'onglet affiche pour chaque appareil son rôle (**routeur** : il relaie les
 messages des autres ; **terminal** : il ne relaie pas — les appareils sur
@@ -148,6 +151,11 @@ réellement enregistré.
 - **Périphériques** : cochez ceux à historiser. Pour les sorties (actionneurs),
   cochez « pilotable » pour autoriser leur commande depuis les pages.
   Associez à chaque périphérique une icône « état actif » et « état inactif ».
+  Avec plusieurs contrôleurs, la ligne **« Masquer périph. : »** au-dessus du
+  tableau propose une case par contrôleur (Zigbee, eedomus, Yamaha…) pour en
+  retirer les périphériques de l'affichage ; le choix est mémorisé par le
+  navigateur et ne change rien d'autre (à ne pas confondre avec la colonne
+  « Masquer », qui retire un périphérique du choix des nouveaux widgets).
 - **Essayer un périphérique et récupérer ses données** : dans le tableau des
   périphériques, cliquez sur le mot **« sortie »** ou **« capteur »** de la
   colonne *Type*. Une fenêtre s'ouvre, composée comme une page de

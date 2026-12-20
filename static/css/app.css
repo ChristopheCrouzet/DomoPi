@@ -269,6 +269,10 @@ tr:hover td { background: color-mix(in srgb, var(--panel-2) 60%, transparent); }
 #dev-head th[data-sort]:hover { color: var(--txt); }
 #dev-head th .arrow { color: var(--amber); }
 #dev-filters th { padding: .15rem .3rem; }
+.conn-hide { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem 1rem;
+  margin: .6rem 0 .1rem; font-size: .85rem; }
+.conn-hide label { display: inline-flex; align-items: center; gap: .3rem; margin: 0;
+  color: var(--txt); cursor: pointer; white-space: nowrap; }
 #dev-filters input, #dev-filters select {
   width: 100%; min-width: 64px; font-size: .78rem; padding: .2rem .35rem;
 }
@@ -385,6 +389,19 @@ dialog { background: var(--panel); color: var(--txt); border: 1px solid var(--li
 .zg-table .zg-name:hover { border-color: var(--line); }
 .zg-table .zg-name:focus { background: var(--bg); }
 .zg-table .zg-model { display: block; font-size: .78rem; padding: .1rem .45rem 0; }
+/* Dépliage d'un appareil sur ses périphériques DomoPi (même tableau que
+   l'onglet « Périphériques ») */
+.zg-table .zg-f { width: 2.6rem; padding-right: 0; }
+.zg-fold { background: none; border: 1px solid transparent; border-radius: 5px;
+  color: var(--amber); cursor: pointer; font: inherit; padding: .1rem .3rem;
+  white-space: nowrap; }
+.zg-fold:hover { border-color: var(--line); }
+.zg-fold span { color: var(--muted); font-size: .78rem; margin-left: .25rem; }
+.zg-table tr.zg-open > td { border-bottom-color: transparent; }
+.zg-table tr.zg-sub > td { padding: 0 .5rem .7rem 2.6rem; }
+.zg-subtable { background: color-mix(in srgb, var(--panel-2) 45%, transparent);
+  border-radius: 6px; }
+.zg-subtable tr:last-child td { border-bottom: none; }
 .zg-dot { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%;
   margin-right: .3rem; vertical-align: .02rem; background: #6b7685; }
 .zg-dot.good { background: #58c470; } .zg-dot.mid { background: var(--warn); }

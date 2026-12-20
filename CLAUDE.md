@@ -58,6 +58,9 @@ domopi setup/
 │   ├── js/tile.js           tuiles + réglage sur échelle + graphe (partagés)
 │   ├── js/admin.js          logique admin
 │   ├── js/zigbee.js         onglet « Zigbee » de l'admin (réseau, appareils, carte)
+│   │                        — une ligne d'appareil se déplie sur ses périphériques
+│   │                        DomoPi (rattachés par meta.ieee) : lignes produites par
+│   │                        admin.js:deviceRowHtml, partagée avec « Périphériques »
 │   ├── icons/               36 icônes SVG générées + uploads utilisateur
 │   └── backgrounds/         fonds de page (uploads)
 ├── tools/
@@ -243,6 +246,17 @@ uniformes en `nowrap`). L'**admin**, lui, échoue sur les quatre largeurs :
 
 Le calage vertical, lui, tient : onglets à −1 px sous le bandeau, en-tête de
 tri à −6 px sous les onglets (recouvrement voulu, pas de jour).
+
+Lignes de périphérique partagées (21/12/2026) : `admin.js:deviceRowHtml` +
+`wireDeviceRows` servent au tableau « Périphériques » **et** aux appareils
+dépliés de l'onglet Zigbee (`DomoZigbee.configure({childDevices,
+deviceTableHtml, wireDeviceRows})`). `wireDeviceRow` enregistre l'objet `d`
+entier (`PUT`) : une ligne doit pointer sur un objet du tableau `devices`
+**courant** — d'où le rendu forcé de `DomoZigbee.devicesChanged()` après
+chaque `loadDevices()`, et le re-rendu de « Périphériques » dans `showTab`
+(une modif faite côté Zigbee n'y apparaissait qu'au rechargement). La ligne
+« Masquer périph. » (cases par contrôleur, `localStorage
+domopi_dev_hidden_conns`) filtre l'affichage seul.
 
 Piège de contenu : une sous-page produit **déjà** une tuile « dossier »
 (fusion des sous-pages et des widgets dans `app.js:renderPage`) — y ajouter un

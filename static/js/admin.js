@@ -246,6 +246,7 @@
     const list = (await api("/api/connectors"))
       .filter(c => c.type !== "virtual");   // interne (capteurs virtuels)
     DomoZigbee.setConnectors(list);
+    renderConnHide(list);
     $("#conn-list").innerHTML = list.length ? "" :
       "<p class='muted'>Aucun contrôleur configuré pour l'instant.</p>";
     for (const c of list) {
@@ -446,7 +447,15 @@
   /* ============================================ réseau Zigbee */
   /* L'onglet « Zigbee » vit dans zigbee.js ; le bouton « Réseau Zigbee »
      d'un connecteur y mène, sur ce réseau. */
-  DomoZigbee.configure({ api, toast, esc, onImported: () => loadDevices() });
+  DomoZigbee.configure({ api, toast, esc, onImported: () => loadDevices(),
+    // périphériques DomoPi d'un appareil Zigbee (dépliage de sa ligne)
+    childDevices: (cid, ieee) => devices.filter(d => d.connector_id === cid &&
+      d.meta && d.meta.ieee === ieee).sort((a, b) =>
+        a.name.localeCompare(b.name, "fr", { sensitivity: "base" })),
+    deviceTableHtml: list => `<table class="zg-subtable"><thead><tr>${DEVICE_HEADS
+      .map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${
+      list.map(deviceRowHtml).join("")}</tbody></table>`,
+    wireDeviceRows: root => wireDeviceRows(root) });
   function openZigbee(c) {
     zigbeeNet = c.id;
     if (location.hash === "#zigbee") showTab("zigbee"); else location.hash = "#zigbee";
@@ -462,6 +471,7 @@
     renderDevices();
     renderVirtuals();
     renderScales();      // compteurs « n périphériques » des cartes d'échelles
+    DomoZigbee.devicesChanged();                        // lignes dépliées
     if (scSettings) fillScenarioSettings(scSettings);   // listes Tempo
   }
   const isVirtual = d => d.connector_type === "virtual";
@@ -677,9 +687,56 @@
     chartBox.appendChild(DomoTile.chart(d, { label: d.name, height: 240 }).box);
   }
 
+  /* Ligne du tableau des périphériques — partagée avec l'onglet Zigbee, qui
+     la reprend telle quelle sous chaque appareil déplié (zigbee.js). */
+  const deviceRowHtml = d => `<tr data-id="${d.id}">
+      <td><input type="checkbox" data-k="monitored" ${d.monitored ? "checked" : ""}></td>
+      <td><input type="checkbox" data-k="hidden" ${d.hidden ? "checked" : ""}
+           title="Ne plus proposer ce périphérique pour les nouveaux widgets"></td>
+      <td><input type="text" data-k="name" value="${esc(d.name)}" style="min-width:130px"></td>
+      <td>${esc(d.room)}</td><td>${esc(d.connector_name)}</td>
+      <td><a href="#" data-a="probe" title="Tester et exporter ce périphérique"
+             >${d.kind === "actuator" ? "sortie" : "capteur"}</a></td>
+      <td><input type="text" data-k="unit" value="${esc(d.unit)}" style="width:56px"></td>
+      <td><input type="checkbox" data-k="controllable" ${d.controllable ? "checked" : ""}
+           title="Pilotage autorisé (sorties, ou capteurs virtuels d'une box)"></td>
+      <td><select data-k="scale_id" title="Échelle de pilotage proportionnel"
+             style="min-width:90px"><option value="">aucune</option>${scales.map(s =>
+             `<option value="${s.id}" ${s.id === d.scale_id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></td>
+      <td><img data-pick="icon_on" src="${d.icon_on ? "/static/icons/" + d.icon_on : ""}"
+           alt="on" title="icône état actif" style="width:26px;height:26px;cursor:pointer;background:var(--panel-2);border-radius:5px;padding:2px">
+          <img data-pick="icon_off" src="${d.icon_off ? "/static/icons/" + d.icon_off : ""}"
+           alt="off" title="icône état inactif" style="width:26px;height:26px;cursor:pointer;background:var(--panel-2);border-radius:5px;padding:2px"></td>
+      </tr>`;
+  const DEVICE_HEADS = ["Surv.", "Masquer", "Nom", "Pièce", "Contrôleur", "Type",
+    "Unité", "Pilotable", "Échelle", "Icônes on / off"];
+  const wireDeviceRows = root => root.querySelectorAll("tr[data-id]").forEach(tr => {
+    const d = devices.find(x => x.id === +tr.dataset.id);
+    if (d) wireDeviceRow(tr, d);
+  });
+
+  /* Ligne « Masquer périph. » : une case par contrôleur, qui retire ses
+     périphériques du tableau (affichage seul, mémorisé entre sessions — sans
+     rapport avec la colonne « Masquer », qui touche au choix des widgets). */
+  const CONN_HIDE_KEY = "domopi_dev_hidden_conns";
+  let hiddenConns = new Set();
+  try { hiddenConns = new Set(JSON.parse(localStorage.getItem(CONN_HIDE_KEY)) || []); } catch { }
+  function renderConnHide(list) {
+    const box = $("#dev-conn-hide");
+    box.hidden = list.length < 2;
+    box.innerHTML = `<span class="muted" title="Retire du tableau les périphériques de ces contrôleurs (affichage seulement)">Masquer périph. :</span>` +
+      list.map(c => `<label><input type="checkbox" data-c="${c.id}"
+        ${hiddenConns.has(c.id) ? "checked" : ""}> ${esc(c.name)}</label>`).join("");
+    box.querySelectorAll("input[data-c]").forEach(cb => cb.onchange = () => {
+      if (cb.checked) hiddenConns.add(+cb.dataset.c); else hiddenConns.delete(+cb.dataset.c);
+      localStorage.setItem(CONN_HIDE_KEY, JSON.stringify([...hiddenConns]));
+      renderDevices();
+    });
+  }
+
   function renderDevices() {
     const f = ($("#dev-filter").value || "").toLowerCase();
-    let rows = devices.filter(d => !isVirtual(d) &&
+    let rows = devices.filter(d => !isVirtual(d) && !hiddenConns.has(d.connector_id) &&
       (!f || [d.name, d.room, d.connector_name].join(" ").toLowerCase().includes(f)));
     document.querySelectorAll("#dev-filters [data-f]").forEach(el => {
       const v = el.value, k = el.dataset.f;
@@ -700,29 +757,10 @@
         return String(va ?? "").localeCompare(String(vb ?? ""), "fr", { sensitivity: "base" }) * dir;
       });
     }
-    $("#dev-body").innerHTML = rows.map(d => `<tr data-id="${d.id}">
-      <td><input type="checkbox" data-k="monitored" ${d.monitored ? "checked" : ""}></td>
-      <td><input type="checkbox" data-k="hidden" ${d.hidden ? "checked" : ""}
-           title="Ne plus proposer ce périphérique pour les nouveaux widgets"></td>
-      <td><input type="text" data-k="name" value="${esc(d.name)}" style="min-width:130px"></td>
-      <td>${esc(d.room)}</td><td>${esc(d.connector_name)}</td>
-      <td><a href="#" data-a="probe" title="Tester et exporter ce périphérique"
-             >${d.kind === "actuator" ? "sortie" : "capteur"}</a></td>
-      <td><input type="text" data-k="unit" value="${esc(d.unit)}" style="width:56px"></td>
-      <td><input type="checkbox" data-k="controllable" ${d.controllable ? "checked" : ""}
-           title="Pilotage autorisé (sorties, ou capteurs virtuels d'une box)"></td>
-      <td><select data-k="scale_id" title="Échelle de pilotage proportionnel"
-             style="min-width:90px"><option value="">aucune</option>${scales.map(s =>
-             `<option value="${s.id}" ${s.id === d.scale_id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></td>
-      <td><img data-pick="icon_on" src="${d.icon_on ? "/static/icons/" + d.icon_on : ""}"
-           alt="on" title="icône état actif" style="width:26px;height:26px;cursor:pointer;background:var(--panel-2);border-radius:5px;padding:2px">
-          <img data-pick="icon_off" src="${d.icon_off ? "/static/icons/" + d.icon_off : ""}"
-           alt="off" title="icône état inactif" style="width:26px;height:26px;cursor:pointer;background:var(--panel-2);border-radius:5px;padding:2px"></td>
-      </tr>`).join("") || `<tr><td colspan="10" class="muted">Aucun périphérique.
+    $("#dev-body").innerHTML = rows.map(deviceRowHtml).join("") || `<tr><td colspan="10" class="muted">Aucun périphérique.
         Utilisez « Découvrir les périphériques » sur un contrôleur.</td></tr>`;
 
-    $("#dev-body").querySelectorAll("tr[data-id]").forEach(tr =>
-      wireDeviceRow(tr, devices.find(x => x.id === +tr.dataset.id)));
+    wireDeviceRows($("#dev-body"));
   }
   $("#dev-filter").oninput = renderDevices;
   document.querySelectorAll("#dev-filters [data-f]").forEach(el =>
@@ -2472,6 +2510,8 @@
       b.classList.toggle("active", b.dataset.tab === name));
     TABS.forEach(t => $("#tab-" + t).hidden = t !== name);
     if (name === "scenarios") pollScenarios();
+    // Un périphérique a pu être modifié depuis l'onglet Zigbee (lignes dépliées).
+    if (name === "devices" && devices.length) renderDevices();
     if (name === "zigbee") { DomoZigbee.shown(zigbeeNet); zigbeeNet = null; }
     if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
   }

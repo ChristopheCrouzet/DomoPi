@@ -8,14 +8,18 @@
    - appareils : renommage sur place (enregistré en quittant le champ, et
      propagé côté serveur aux périphériques DomoPi), retrait, qualité du
      lien, pile, dernier contact. Les nouveaux appareils sont importés par le
-     serveur pendant cette lecture (`imported`) ;
+     serveur pendant cette lecture (`imported`). Le chevron d'une ligne la
+     déplie sur ses périphériques DomoPi, présentés et éditables comme dans
+     l'onglet « Périphériques » (lignes fournies par admin.js) ;
    - carte du maillage : relevé à la demande (long, chargeant pour le réseau
      radio : jamais en boucle), relevés conservés en base, comparaison de
      deux relevés. Dessin SVG calculé ici (disposition « à ressorts »), le Pi
      ne fait que relayer le relevé.
 
    admin.js fournit ses outils par DomoZigbee.configure({api, toast, esc,
-   onImported}) puis la liste des connecteurs par setConnectors(). */
+   onImported, childDevices, deviceTableHtml, wireDeviceRows}) puis la liste
+   des connecteurs par setConnectors(), et signale par devicesChanged() que
+   sa liste de périphériques a été relue. */
 (function () {
   const $ = s => document.querySelector(s);
   const TICK_S = 2, PERMIT_S = 240;
@@ -29,6 +33,7 @@
   let busy = false;          // lecture en cours (pas de chevauchement)
   let devSort = { key: "name", dir: 1 };
   let devSig = "", evSig = "", pendingRender = false;
+  const unfolded = new Set();  // ieee des appareils dépliés
   // carte
   let maps = [];             // relevés conservés [{id, ts, nodes, links}]
   const mapCache = {};       // id -> contenu
@@ -112,6 +117,7 @@
     localStorage.setItem(NET_KEY, String(id));
     $("#zg-pick").value = String(id);
     st = null; devSig = evSig = ""; maps = []; curId = cmpId = null;
+    unfolded.clear();
     graph = null; selected = null; failSeen = 0; scanSeen = null;
     $("#zg-state").textContent = "Lecture de l'état…";
     $("#zg-devices").innerHTML = ""; $("#zg-events").innerHTML = "";
@@ -208,19 +214,23 @@
   }
   function renderDevices(force) {
     if (!st) return;
-    // Un renommage en cours de saisie ne doit pas être écrasé par la relecture
-    // périodique : on reporte le rendu à la sortie du champ.
-    if (document.activeElement && document.activeElement.classList.contains("zg-name")) {
-      pendingRender = true; return;
-    }
+    // Une saisie en cours (renommage, ou champ d'un périphérique déplié) ne
+    // doit pas être écrasée par la relecture périodique : on reporte le rendu
+    // à la sortie du champ.
+    if (editing()) { pendingRender = true; return; }
     const q = $("#zg-search").value.trim().toLowerCase();
     const list = st.devices.filter(d => !q || [d.name, d.model, d.vendor, d.description]
       .join(" ").toLowerCase().includes(q));
     const k = devSort.key, dir = devSort.dir;
     list.sort((a, b) => { const x = sortVal(a, k), y = sortVal(b, k);
       return (x < y ? -1 : x > y ? 1 : 0) * dir; });
+    const kids = {};
+    list.forEach(d => kids[d.ieee] = ctx.childDevices(cid, d.ieee));
     // Les « il y a n min » vieillissent : la signature inclut la minute.
-    const sig = JSON.stringify([list, k, dir, Math.floor(Date.now() / 60000)]);
+    // Elle couvre aussi les périphériques des lignes dépliées.
+    const sig = JSON.stringify([list, k, dir, Math.floor(Date.now() / 60000),
+      [...unfolded], list.map(d => kids[d.ieee].map(x => x.id)),
+      list.filter(d => unfolded.has(d.ieee)).map(d => kids[d.ieee])]);
     if (!force && sig === devSig) return;
     devSig = sig; pendingRender = false;
     document.querySelectorAll("#zg-head th[data-s]").forEach(th => {
@@ -229,10 +239,15 @@
     });
     $("#zg-count").textContent = st.devices.length ? `(${st.devices.length})` : "";
     $("#zg-devices").innerHTML = !st.devices.length
-      ? `<tr><td colspan="7" class="muted">Aucun appareil appairé pour l'instant.</td></tr>`
+      ? `<tr><td colspan="8" class="muted">Aucun appareil appairé pour l'instant.</td></tr>`
       : !list.length
-        ? `<tr><td colspan="7" class="muted">Aucun appareil ne correspond à la recherche.</td></tr>`
-        : list.map(d => `<tr>
+        ? `<tr><td colspan="8" class="muted">Aucun appareil ne correspond à la recherche.</td></tr>`
+        : list.map(d => { const n = kids[d.ieee].length, open = n && unfolded.has(d.ieee);
+          return `<tr class="${open ? "zg-open" : ""}">
+        <td class="zg-f">${n ? `<button class="zg-fold" data-a="fold" data-i="${esc(d.ieee)}"
+            aria-expanded="${open ? "true" : "false"}" title="${open ? "Replier" : "Afficher"
+            } ${n > 1 ? `ses ${n} périphériques` : "son périphérique"} DomoPi">${
+            open ? "▾" : "▸"}<span>${n}</span></button>` : ""}</td>
         <td class="zg-n"><input type="text" class="zg-name" data-i="${esc(d.ieee)}"
             value="${esc(d.name)}" data-was="${esc(d.name)}" maxlength="60"
             title="Renommer : saisir puis quitter le champ (ou Entrée)">
@@ -255,8 +270,20 @@
             st.last_seen_enabled || d.last_seen ? ago(d.last_seen) : "—"}</td>
         <td class="zg-act"><button class="btn sm danger" data-a="rm"
             data-i="${esc(d.ieee)}">Retirer</button></td>
-      </tr>`).join("");
+      </tr>` + (open ? `<tr class="zg-sub"><td colspan="8">${
+          ctx.deviceTableHtml(kids[d.ieee])}</td></tr>` : ""); }).join("");
+    ctx.wireDeviceRows($("#zg-devices"));
   }
+  /* Champ en cours d'édition dans le tableau (le focus reste sur une case
+     cochée : elle compte aussi, le rendu attend qu'on la quitte). */
+  function editing() {
+    const a = document.activeElement;
+    return !!(a && a.matches("input, select") && a.closest("#zg-devices"));
+  }
+  // Rendu forcé : les lignes dépliées doivent pointer sur les objets de la
+  // liste relue, pas sur ceux de l'ancienne (sinon leurs modifications n'y
+  // seraient pas reportées).
+  function devicesChanged() { if (st) renderDevices(true); }
 
   function wireDevices() {
     const tb = $("#zg-devices");
@@ -281,10 +308,16 @@
       if (ev.key === "Escape") { ev.target.value = ev.target.dataset.was; ev.target.blur(); }
     });
     tb.addEventListener("focusout", ev => {
-      if (ev.target.classList.contains("zg-name") && pendingRender)
-        setTimeout(() => renderDevices(true), 0);
+      if (pendingRender && ev.target.matches("input, select"))
+        setTimeout(() => { if (!editing()) renderDevices(true); }, 0);
     });
     tb.addEventListener("click", ev => {
+      const f = ev.target.closest("button[data-a=fold]");
+      if (f) {
+        const i = f.dataset.i;
+        if (unfolded.has(i)) unfolded.delete(i); else unfolded.add(i);
+        return renderDevices(true);
+      }
       const b = ev.target.closest("button[data-a=rm]");
       if (!b || !st) return;
       const d = st.devices.find(x => x.ieee === b.dataset.i);
@@ -681,5 +714,5 @@
   }
   const renderScanSafe = () => { if (st) renderScan(); };
 
-  window.DomoZigbee = { configure, setConnectors, shown };
+  window.DomoZigbee = { configure, setConnectors, shown, devicesChanged };
 })();

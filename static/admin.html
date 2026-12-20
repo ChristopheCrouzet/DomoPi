@@ -56,6 +56,7 @@
   <div class="row" style="max-width:420px">
     <div><label for="dev-filter">Recherche globale</label><input id="dev-filter" type="text" placeholder="nom, pièce, contrôleur…"></div>
   </div>
+  <div id="dev-conn-hide" class="conn-hide" hidden></div>
   <p class="muted" style="margin:.4rem 0 .2rem">Cliquez sur un en-tête de colonne pour trier
      (re-cliquez pour inverser l'ordre) ; la seconde ligne filtre colonne par colonne.</p>
   <table>
@@ -194,6 +195,7 @@
       placeholder="Rechercher (nom, modèle, marque)…" autocomplete="off"></div></div>
     <table class="zg-table">
       <thead id="zg-head"><tr>
+        <th class="zg-f"></th>
         <th data-s="name">Appareil<span class="arrow"></span></th>
         <th data-s="state">État<span class="arrow"></span></th>
         <th data-s="role">Rôle<span class="arrow"></span></th>
